@@ -2,7 +2,9 @@ package com.app.stix.media
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
@@ -10,7 +12,9 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
+import androidx.exifinterface.media.ExifInterface
 import com.app.stix.data.CropRatio
 import com.app.stix.data.CropShape
 import com.app.stix.data.StickerRepository
@@ -18,11 +22,76 @@ import com.app.stix.data.TextOverlay
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.max
 import kotlin.math.min
 
 object StickerRenderer {
     const val STICKER_SIZE = 512
     const val MAX_STATIC_BYTES = 98 * 1024 // Safe margin under WhatsApp 100 KB limit
+
+    private val typefaceCache = ConcurrentHashMap<String, Typeface>()
+
+    /**
+     * Memory-safe image decoder with EXIF orientation correction (prevents OOM & rotated camera photos).
+     */
+    fun decodeSampledBitmapWithExif(context: Context, uri: Uri, maxDim: Int = 1024): Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+            var sampleSize = 1
+            val longest = max(bounds.outWidth, bounds.outHeight)
+            while (longest / (sampleSize * 2) >= maxDim) {
+                sampleSize *= 2
+            }
+
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val raw = context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            } ?: return null
+
+            val orientation = try {
+                context.contentResolver.openInputStream(uri)?.use {
+                    ExifInterface(it).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL
+                    )
+                } ?: ExifInterface.ORIENTATION_NORMAL
+            } catch (_: Exception) {
+                ExifInterface.ORIENTATION_NORMAL
+            }
+
+            val matrix = Matrix()
+            when (orientation) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+                ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+                ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+                ExifInterface.ORIENTATION_TRANSPOSE -> {
+                    matrix.postRotate(90f)
+                    matrix.postScale(-1f, 1f)
+                }
+                ExifInterface.ORIENTATION_TRANSVERSE -> {
+                    matrix.postRotate(270f)
+                    matrix.postScale(-1f, 1f)
+                }
+                else -> return raw
+            }
+            val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+            if (rotated != raw) raw.recycle()
+            rotated
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     fun renderFrame(
         context: Context,
@@ -37,7 +106,6 @@ object StickerRenderer {
         val output = Bitmap.createBitmap(STICKER_SIZE, STICKER_SIZE, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
 
-        // 1. Compute source & destination rects for 1:1 or Original ratio
         val srcW = source.width.coerceAtLeast(1)
         val srcH = source.height.coerceAtLeast(1)
         val srcRect: Rect
@@ -59,7 +127,6 @@ object StickerRenderer {
             dstRect = RectF(dx, dy, dx + outW, dy + outH)
         }
 
-        // 2. Apply shape mask onto clipped offscreen layer
         val layerId = canvas.saveLayer(0f, 0f, STICKER_SIZE.toFloat(), STICKER_SIZE.toFloat(), null)
         val clipPath = buildClipPath(dstRect, shape, cornerRadiusPx, freehandPoints)
         val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
@@ -71,7 +138,6 @@ object StickerRenderer {
         canvas.drawBitmap(source, srcRect, dstRect, imgPaint)
         canvas.restoreToCount(layerId)
 
-        // 3. Draw meme text overlays
         for (overlay in overlays) {
             if (overlay.text.isBlank()) continue
             drawTextOverlay(canvas, overlay, repository)
@@ -155,23 +221,25 @@ object StickerRenderer {
     }
 
     fun resolveTypeface(fontId: String, repository: StickerRepository): Typeface {
-        return when {
-            fontId == "serif_bold" -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
-            fontId == "mono_bold" -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            fontId.startsWith("file:") -> {
-                val fn = fontId.removePrefix("file:")
-                val f = repository.getFontFile(fn)
-                if (f.exists()) {
-                    try {
-                        Typeface.createFromFile(f)
-                    } catch (_: Exception) {
+        return typefaceCache.getOrPut(fontId) {
+            when {
+                fontId == "serif_bold" -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                fontId == "mono_bold" -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                fontId.startsWith("file:") -> {
+                    val fn = fontId.removePrefix("file:")
+                    val f = repository.getFontFile(fn)
+                    if (f.exists()) {
+                        try {
+                            Typeface.createFromFile(f)
+                        } catch (_: Exception) {
+                            Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                        }
+                    } else {
                         Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                     }
-                } else {
-                    Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 }
+                else -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
-            else -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
     }
 
@@ -190,8 +258,8 @@ object StickerRenderer {
     fun saveStaticStickerWebp(bitmap: Bitmap, outFile: File): Boolean {
         var quality = 90
         var bytes = compressWebpBytes(bitmap, quality)
-        while (bytes.size > MAX_STATIC_BYTES && quality > 25) {
-            quality -= 10
+        while (bytes.size > MAX_STATIC_BYTES && quality > 14) {
+            quality -= 8
             bytes = compressWebpBytes(bitmap, quality)
         }
         FileOutputStream(outFile).use { it.write(bytes) }

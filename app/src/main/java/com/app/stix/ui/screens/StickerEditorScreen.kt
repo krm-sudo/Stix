@@ -3,21 +3,28 @@ package com.app.stix.ui.screens
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.Paint as AndroidPaint
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -48,16 +55,15 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -65,6 +71,7 @@ import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -89,6 +96,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -102,12 +110,15 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.app.stix.data.CropRatio
 import com.app.stix.data.CropShape
+import com.app.stix.data.PackMode
 import com.app.stix.data.StickerPack
 import com.app.stix.data.StickerRepository
 import com.app.stix.data.TextOverlay
 import com.app.stix.media.AnimatedWebpEncoder
 import com.app.stix.media.AudioTranscoder
 import com.app.stix.media.StickerRenderer
+import com.app.stix.ui.components.ExpressiveMorphChip
+import com.app.stix.ui.components.SaveProgressCard
 import com.app.stix.ui.theme.StixColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -116,6 +127,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.hypot
 
 private enum class EditorTab(val label: String, val icon: ImageVector) {
     MEDIA("Media", Icons.Rounded.Image),
@@ -123,6 +135,8 @@ private enum class EditorTab(val label: String, val icon: ImageVector) {
     TEXT("Teks", Icons.Rounded.TextFields),
     AUDIO("Audio", Icons.Rounded.GraphicEq)
 }
+
+private const val MAX_CLIP_SECONDS = 60f
 
 private val TEXT_SWATCHES = listOf(
     0xFFFFFFFF.toInt(),
@@ -132,6 +146,20 @@ private val TEXT_SWATCHES = listOf(
     0xFFFF6B6B.toInt(),
     0xFF63B3FF.toInt()
 )
+
+private fun clampRange(
+    start: Float,
+    end: Float,
+    maxDur: Float,
+    maxSpan: Float = MAX_CLIP_SECONDS
+): ClosedFloatingPointRange<Float> {
+    val safeMax = maxDur.coerceAtLeast(0.5f)
+    val minSpan = minOf(0.3f, safeMax)
+    val s = start.coerceIn(0f, (safeMax - minSpan).coerceAtLeast(0f))
+    val maxEnd = minOf(safeMax, s + maxSpan)
+    val e = end.coerceIn((s + minSpan).coerceAtMost(safeMax), maxEnd.coerceAtLeast(s))
+    return s..e
+}
 
 @Composable
 fun StickerEditorScreen(
@@ -143,8 +171,16 @@ fun StickerEditorScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var activeTab by remember { mutableStateOf(EditorTab.MEDIA) }
+    var activeTab by remember {
+        mutableStateOf(if (pack.packMode == PackMode.AUDIO) EditorTab.MEDIA else EditorTab.MEDIA)
+    }
     var isSaving by remember { mutableStateOf(false) }
+    var saveProgress by remember { mutableFloatStateOf(0f) }
+    var saveStage by remember { mutableStateOf("Menyiapkan stiker...") }
+
+    BackHandler(enabled = true) {
+        if (!isSaving) onClose()
+    }
 
     // Visual media state
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -159,14 +195,14 @@ fun StickerEditorScreen(
     var cornerRadius by remember { mutableFloatStateOf(64f) }
     var freehandPoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
 
-    // Meme text & custom font state
+    // Meme text & custom font state (rendered live at 120fps without bitmap reallocation)
     var fonts by remember { mutableStateOf(repository.loadCustomFonts()) }
     var overlays by remember { mutableStateOf<List<TextOverlay>>(emptyList()) }
     var selectedOverlayId by remember { mutableStateOf<String?>(null) }
     var showAddTextDialog by remember { mutableStateOf(false) }
     var editingTextDraft by remember { mutableStateOf("") }
 
-    // Audio sticker state (native WhatsApp <= 10s .m4a)
+    // Audio sticker state (supports up to 60 seconds)
     var audioUri by remember { mutableStateOf<Uri?>(null) }
     var audioLabel by remember { mutableStateOf<String?>(null) }
     var audioDurationMs by remember { mutableLongStateOf(0L) }
@@ -190,10 +226,32 @@ fun StickerEditorScreen(
         }
     }
 
+    // Auto-stop audio preview at trimmed audioRange.endInclusive
+    LaunchedEffect(isPlayingAudio, audioRange) {
+        if (isPlayingAudio) {
+            val endMs = (audioRange.endInclusive * 1000f).toInt()
+            while (isPlayingAudio) {
+                delay(80)
+                val stillPlaying = try { previewPlayer.isPlaying } catch (_: Exception) { false }
+                if (!stillPlaying) {
+                    isPlayingAudio = false
+                    break
+                }
+                val pos = try { previewPlayer.currentPosition } catch (_: Exception) { endMs }
+                if (pos >= endMs) {
+                    try { previewPlayer.stop() } catch (_: Exception) {}
+                    isPlayingAudio = false
+                    break
+                }
+            }
+        }
+    }
+
+    // Recording timer up to 60 seconds
     LaunchedEffect(isRecording) {
         if (isRecording) {
             recordSeconds = 0
-            while (isRecording && recordSeconds < 9) {
+            while (isRecording && recordSeconds < MAX_CLIP_SECONDS.toInt()) {
                 delay(1000)
                 recordSeconds++
             }
@@ -205,24 +263,23 @@ fun StickerEditorScreen(
                 if (recordedFile.exists()) {
                     val uri = Uri.fromFile(recordedFile)
                     val dur = AudioTranscoder.getMediaDurationMs(context, uri).coerceAtLeast(1000L)
+                    val maxDurSec = (dur / 1000f).coerceAtLeast(0.5f)
                     audioUri = uri
                     audioLabel = "Rekaman suara"
                     audioDurationMs = dur
-                    val maxS = (dur / 1000f).coerceAtMost(9.8f)
-                    audioRange = 0f..maxS
+                    audioRange = clampRange(0f, maxDurSec, maxDurSec)
                 }
             }
         }
     }
 
-    // Rendered preview bitmap (updates immediately on crop/text/source changes)
-    val previewBitmap = remember(
+    // Base cropped bitmap ONLY (recomputed only when image or crop changes — NOT during text drags)
+    val baseCroppedBitmap = remember(
         sourceBitmap,
         ratio,
         shape,
         cornerRadius,
-        freehandPoints,
-        overlays
+        freehandPoints
     ) {
         sourceBitmap?.let { src ->
             StickerRenderer.renderFrame(
@@ -232,18 +289,17 @@ fun StickerEditorScreen(
                 shape = shape,
                 cornerRadiusPx = cornerRadius,
                 freehandPoints = freehandPoints,
-                overlays = overlays,
+                overlays = emptyList(),
                 repository = repository
             )
         }
     }
 
-    // Activity launchers
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             scope.launch {
                 val bmp = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                    StickerRenderer.decodeSampledBitmapWithExif(context, uri, 1024)
                 }
                 if (bmp != null) {
                     sourceBitmap = bmp
@@ -266,7 +322,16 @@ fun StickerEditorScreen(
                         retriever.setDataSource(context, uri)
                         val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                             ?.toLongOrNull() ?: 3000L
-                        val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        val frame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                            retriever.getScaledFrameAtTime(
+                                0L,
+                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                1024,
+                                1024
+                            )
+                        } else {
+                            retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        }
                         val hasAud = AudioTranscoder.hasAudioTrack(context, uri)
                         Triple(frame, dur, hasAud)
                     } catch (_: Exception) {
@@ -277,12 +342,22 @@ fun StickerEditorScreen(
                 }
                 val (frame, dur, hasAud) = loaded
                 if (frame != null) {
+                    val durSec = (dur / 1000f).coerceAtLeast(0.5f)
                     sourceBitmap = frame
                     videoUri = uri
                     videoDurationMs = dur
                     videoHasAudio = hasAud
-                    val maxS = (dur / 1000f).coerceIn(0.5f, 9.5f)
-                    videoRange = 0f..maxS
+                    val initialRange = clampRange(0f, durSec, durSec)
+                    videoRange = initialRange
+
+                    // Auto-attach video audio if the video has an audio track
+                    if (hasAud) {
+                        audioUri = uri
+                        audioLabel = "Suara dari video"
+                        audioDurationMs = dur
+                        audioRange = initialRange
+                    }
+
                     if (!pack.isAnimatedPack) {
                         Toast.makeText(
                             context,
@@ -302,11 +377,11 @@ fun StickerEditorScreen(
             scope.launch {
                 val dur = withContext(Dispatchers.IO) { AudioTranscoder.getMediaDurationMs(context, uri) }
                 if (dur > 0L) {
+                    val durSec = (dur / 1000f).coerceAtLeast(0.5f)
                     audioUri = uri
                     audioLabel = "Audio kustom"
                     audioDurationMs = dur
-                    val maxS = (dur / 1000f).coerceIn(0.5f, 9.8f)
-                    audioRange = 0f..maxS
+                    audioRange = clampRange(0f, durSec, durSec)
                 } else {
                     Toast.makeText(context, "File audio tidak terbaca", Toast.LENGTH_SHORT).show()
                 }
@@ -365,11 +440,11 @@ fun StickerEditorScreen(
         if (recordedFile.exists() && recordedFile.length() > 500) {
             val uri = Uri.fromFile(recordedFile)
             val dur = AudioTranscoder.getMediaDurationMs(context, uri).coerceAtLeast(1000L)
+            val durSec = (dur / 1000f).coerceAtLeast(0.5f)
             audioUri = uri
             audioLabel = "Rekaman suara"
             audioDurationMs = dur
-            val maxS = (dur / 1000f).coerceIn(0.5f, 9.8f)
-            audioRange = 0f..maxS
+            audioRange = clampRange(0f, durSec, durSec)
         }
     }
 
@@ -381,16 +456,22 @@ fun StickerEditorScreen(
     fun saveSticker() {
         val bmp = sourceBitmap ?: return
         if (isSaving) return
+        try { if (previewPlayer.isPlaying) previewPlayer.stop() } catch (_: Exception) {}
+        isPlayingAudio = false
         isSaving = true
+        saveProgress = 0.05f
+        saveStage = "Menyiapkan stiker..."
+
         scope.launch {
+            var audioWarning: String? = null
             val err = withContext(Dispatchers.IO) {
                 val baseId = "stk_" + UUID.randomUUID().toString().replace("-", "").take(10)
                 val webpName = "$baseId.webp"
                 val webpFile = repository.getAssetFile(pack.identifier, webpName)
                 var traySource: Bitmap? = null
-                val isAnimOutput = pack.isAnimatedPack && videoUri != null
+                val hasVideoInput = videoUri != null
 
-                if (isAnimOutput) {
+                if (pack.isAnimatedPack && hasVideoInput) {
                     val res = AnimatedWebpEncoder.encodeVideoToAnimatedWebp(
                         context = context,
                         videoUri = videoUri!!,
@@ -402,11 +483,20 @@ fun StickerEditorScreen(
                         freehandPoints = freehandPoints,
                         overlays = overlays,
                         repository = repository,
-                        outFile = webpFile
+                        outFile = webpFile,
+                        onProgress = { p, stage ->
+                            saveProgress = if (audioUri != null) p * 0.78f else p
+                            saveStage = stage
+                        }
                     )
-                    if (!res.success) return@withContext res.error ?: "Gagal encode stiker video"
+                    if (!res.success) {
+                        webpFile.delete()
+                        return@withContext res.error ?: "Gagal encode stiker video"
+                    }
                     traySource = res.previewFrame
                 } else {
+                    saveProgress = 0.35f
+                    saveStage = "Merender stiker 512x512..."
                     val rendered = StickerRenderer.renderFrame(
                         context = context,
                         source = bmp,
@@ -417,38 +507,64 @@ fun StickerEditorScreen(
                         overlays = overlays,
                         repository = repository
                     )
-                    StickerRenderer.saveStaticStickerWebp(rendered, webpFile)
-                    traySource = rendered
+                    if (pack.isAnimatedPack) {
+                        // Wrap static photo as 2-frame animated WebP so WhatsApp accepts it in Video packs
+                        saveProgress = 0.60f
+                        saveStage = "Mengemas untuk pack video..."
+                        val wrapRes = AnimatedWebpEncoder.encodeStaticBitmapAsAnimatedWebp(rendered, webpFile)
+                        rendered.recycle()
+                        if (!wrapRes.success) {
+                            webpFile.delete()
+                            return@withContext wrapRes.error ?: "Gagal mengemas stiker"
+                        }
+                        traySource = wrapRes.previewFrame
+                    } else {
+                        saveProgress = 0.65f
+                        saveStage = "Mengompres WebP..."
+                        val underLimit = StickerRenderer.saveStaticStickerWebp(rendered, webpFile)
+                        if (!underLimit) {
+                            rendered.recycle()
+                            webpFile.delete()
+                            return@withContext "Ukuran stiker melebihi 100 KB WhatsApp"
+                        }
+                        traySource = rendered
+                    }
                 }
 
-                // Optional native WhatsApp audio (.m4a <= 10s, <= 256 KB)
+                // Optional native WhatsApp audio (.m4a up to 60s)
                 var soundName: String? = null
                 val selAudio = audioUri
                 if (selAudio != null) {
+                    saveProgress = 0.82f
+                    saveStage = "Mengompres audio stiker..."
                     val candidateName = "$baseId.m4a"
                     val soundFile = repository.getAssetFile(pack.identifier, candidateName)
-                    val ok = AudioTranscoder.transcodeToStickerM4a(
+                    val audioRes = AudioTranscoder.transcodeToStickerM4a(
                         context = context,
                         sourceUri = selAudio,
                         startMs = (audioRange.start * 1000f).toLong(),
                         endMs = (audioRange.endInclusive * 1000f).toLong(),
                         outFile = soundFile
                     )
-                    if (ok) {
+                    if (audioRes.success) {
                         soundName = candidateName
                     } else {
                         soundFile.delete()
+                        audioWarning = audioRes.error ?: "Audio gagal dikompres, stiker disimpan tanpa suara"
                     }
                 }
 
+                saveProgress = 0.96f
+                saveStage = "Menyimpan ke pack..."
                 repository.addStickerToPack(
                     packId = pack.identifier,
                     webpFileName = webpName,
                     soundFileName = soundName,
-                    isAnimated = isAnimOutput,
+                    isAnimated = pack.isAnimatedPack,
                     traySourceBitmap = traySource
                 )
                 traySource?.recycle()
+                saveProgress = 1f
                 null
             }
 
@@ -456,6 +572,9 @@ fun StickerEditorScreen(
             if (err != null) {
                 Toast.makeText(context, err, Toast.LENGTH_LONG).show()
             } else {
+                audioWarning?.let {
+                    Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+                }
                 onSaved()
             }
         }
@@ -463,370 +582,484 @@ fun StickerEditorScreen(
 
     var canvasSize by remember { mutableStateOf(IntSize(1, 1)) }
 
-    Scaffold(
-        containerColor = StixColors.Background,
-        topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onClose, enabled = !isSaving) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Tutup", tint = StixColors.TextPrimary)
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Ruang edit",
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = StixColors.TextPrimary
-                    )
-                    Text(
-                        text = "${pack.name} • ${pack.publisher}",
-                        fontSize = 12.sp,
-                        color = StixColors.TextSecondary,
-                        maxLines = 1
-                    )
-                }
-                Button(
-                    onClick = { saveSticker() },
-                    enabled = sourceBitmap != null && !isSaving,
-                    shape = RoundedCornerShape(8.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = StixColors.Accent,
-                        contentColor = StixColors.OnAccent,
-                        disabledContainerColor = StixColors.SurfaceRaised,
-                        disabledContentColor = StixColors.TextMuted
-                    ),
-                    modifier = Modifier.padding(end = 8.dp)
-                ) {
-                    if (isSaving) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = StixColors.OnAccent
-                        )
-                    } else {
-                        Text("Simpan", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-            }
-        },
-        bottomBar = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(StixColors.Surface)
-                    .border(1.dp, StixColors.Hairline, RoundedCornerShape(0.dp))
-                    .navigationBarsPadding()
-            ) {
-                // Active tool panel
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    when (activeTab) {
-                        EditorTab.MEDIA -> MediaToolPanel(
-                            isAnimatedPack = pack.isAnimatedPack,
-                            hasVideo = videoUri != null,
-                            videoDurationSec = (videoDurationMs / 1000f).coerceAtLeast(1f),
-                            videoRange = videoRange,
-                            onVideoRangeChange = { videoRange = it },
-                            onPickImage = { imagePicker.launch("image/*") },
-                            onPickVideo = { videoPicker.launch("video/*") }
-                        )
-                        EditorTab.CROP -> CropToolPanel(
-                            ratio = ratio,
-                            shape = shape,
-                            cornerRadius = cornerRadius,
-                            hasFreehand = freehandPoints.size >= 3,
-                            onRatioChange = { ratio = it },
-                            onShapeChange = { shape = it },
-                            onCornerRadiusChange = { cornerRadius = it },
-                            onClearFreehand = { freehandPoints = emptyList() }
-                        )
-                        EditorTab.TEXT -> TextToolPanel(
-                            fonts = fonts,
-                            selectedOverlay = overlays.find { it.id == selectedOverlayId },
-                            onAddText = {
-                                editingTextDraft = ""
-                                showAddTextDialog = true
-                            },
-                            onImportFont = {
-                                fontPicker.launch(arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "application/octet-stream", "*/*"))
-                            },
-                            onSelectFont = { fontId ->
-                                selectedOverlayId?.let { id ->
-                                    overlays = overlays.map { if (it.id == id) it.copy(fontId = fontId) else it }
-                                }
-                            },
-                            onSelectTextColor = { c ->
-                                selectedOverlayId?.let { id ->
-                                    overlays = overlays.map { if (it.id == id) it.copy(textColor = c) else it }
-                                }
-                            },
-                            onSelectStrokeColor = { c ->
-                                selectedOverlayId?.let { id ->
-                                    overlays = overlays.map { if (it.id == id) it.copy(strokeColor = c) else it }
-                                }
-                            },
-                            onDeleteOverlay = {
-                                selectedOverlayId?.let { id ->
-                                    overlays = overlays.filterNot { it.id == id }
-                                    selectedOverlayId = overlays.lastOrNull()?.id
-                                }
-                            }
-                        )
-                        EditorTab.AUDIO -> AudioToolPanel(
-                            audioLabel = audioLabel,
-                            audioDurationSec = (audioDurationMs / 1000f).coerceAtLeast(0f),
-                            audioRange = audioRange,
-                            videoHasAudio = videoHasAudio && videoUri != null,
-                            isRecording = isRecording,
-                            recordSeconds = recordSeconds,
-                            isPlaying = isPlayingAudio,
-                            onPickAudio = { audioPicker.launch("audio/*") },
-                            onUseVideoAudio = {
-                                val vUri = videoUri ?: return@AudioToolPanel
-                                audioUri = vUri
-                                audioLabel = "Suara dari video"
-                                audioDurationMs = videoDurationMs
-                                val maxS = (videoDurationMs / 1000f).coerceIn(0.5f, 9.8f)
-                                audioRange = 0f..maxS
-                            },
-                            onToggleRecord = {
-                                if (isRecording) {
-                                    stopRecording()
-                                } else {
-                                    val granted = ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.RECORD_AUDIO
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                    if (granted) startRecording()
-                                    else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                }
-                            },
-                            onAudioRangeChange = { r ->
-                                val clampedEnd = r.endInclusive.coerceAtMost(r.start + 9.8f)
-                                audioRange = r.start..clampedEnd.coerceAtLeast(r.start + 0.3f)
-                            },
-                            onTogglePlay = {
-                                val u = audioUri ?: return@AudioToolPanel
-                                try {
-                                    if (isPlayingAudio && previewPlayer.isPlaying) {
-                                        previewPlayer.stop()
-                                        isPlayingAudio = false
-                                    } else {
-                                        previewPlayer.reset()
-                                        previewPlayer.setDataSource(context, u)
-                                        previewPlayer.setOnCompletionListener { isPlayingAudio = false }
-                                        previewPlayer.prepare()
-                                        previewPlayer.seekTo((audioRange.start * 1000f).toInt())
-                                        previewPlayer.start()
-                                        isPlayingAudio = true
-                                    }
-                                } catch (_: Exception) {
-                                    isPlayingAudio = false
-                                }
-                            },
-                            onClearAudio = {
-                                try { if (previewPlayer.isPlaying) previewPlayer.stop() } catch (_: Exception) {}
-                                isPlayingAudio = false
-                                audioUri = null
-                                audioLabel = null
-                                audioDurationMs = 0L
-                            }
-                        )
-                    }
-                }
-
-                // Bottom 4-tab bar
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = StixColors.Background,
+            topBar = {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, StixColors.Hairline, RoundedCornerShape(0.dp))
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    EditorTab.entries.forEach { tab ->
-                        val selected = tab == activeTab
-                        Column(
+                    IconButton(onClick = onClose, enabled = !isSaving) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Tutup", tint = StixColors.TextPrimary)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Ruang edit",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "${pack.name} • ${pack.packMode.shortLabel}",
+                            fontSize = 12.sp,
+                            color = StixColors.TextSecondary,
+                            maxLines = 1
+                        )
+                    }
+                    Button(
+                        onClick = { saveSticker() },
+                        enabled = sourceBitmap != null && !isSaving,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = StixColors.Accent,
+                            contentColor = StixColors.OnAccent,
+                            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            disabledContentColor = StixColors.TextMuted
+                        ),
+                        modifier = Modifier.padding(end = 8.dp)
+                    ) {
+                        Text("Simpan", style = MaterialTheme.typography.labelLarge, color = if (sourceBitmap != null && !isSaving) StixColors.OnAccent else StixColors.TextMuted)
+                    }
+                }
+            },
+            bottomBar = {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                    ) {
+                        Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (selected) StixColors.AccentTint else Color.Transparent)
-                                .clickable { activeTab = tab },
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 14.dp)
                         ) {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = tab.label,
-                                tint = if (selected) StixColors.Accent else StixColors.TextSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.height(2.dp))
+                            when (activeTab) {
+                                EditorTab.MEDIA -> MediaToolPanel(
+                                    isAnimatedPack = pack.isAnimatedPack,
+                                    hasVideo = videoUri != null,
+                                    videoDurationSec = (videoDurationMs / 1000f).coerceAtLeast(0.5f),
+                                    videoRange = videoRange,
+                                    onVideoRangeChange = { r ->
+                                        val maxDur = (videoDurationMs / 1000f).coerceAtLeast(0.5f)
+                                        val clamped = clampRange(r.start, r.endInclusive, maxDur)
+                                        videoRange = clamped
+                                        if (audioUri == videoUri) {
+                                            audioRange = clamped
+                                        }
+                                    },
+                                    onPickImage = { imagePicker.launch("image/*") },
+                                    onPickVideo = { videoPicker.launch("video/*") }
+                                )
+                                EditorTab.CROP -> CropToolPanel(
+                                    ratio = ratio,
+                                    shape = shape,
+                                    cornerRadius = cornerRadius,
+                                    hasFreehand = freehandPoints.size >= 3,
+                                    onRatioChange = { ratio = it },
+                                    onShapeChange = { shape = it },
+                                    onCornerRadiusChange = { cornerRadius = it },
+                                    onClearFreehand = { freehandPoints = emptyList() }
+                                )
+                                EditorTab.TEXT -> TextToolPanel(
+                                    fonts = fonts,
+                                    selectedOverlay = overlays.find { it.id == selectedOverlayId },
+                                    onAddText = {
+                                        editingTextDraft = ""
+                                        showAddTextDialog = true
+                                    },
+                                    onImportFont = {
+                                        fontPicker.launch(arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "application/octet-stream", "*/*"))
+                                    },
+                                    onSelectFont = { fontId ->
+                                        selectedOverlayId?.let { id ->
+                                            overlays = overlays.map { if (it.id == id) it.copy(fontId = fontId) else it }
+                                        }
+                                    },
+                                    onSelectTextColor = { c ->
+                                        selectedOverlayId?.let { id ->
+                                            overlays = overlays.map { if (it.id == id) it.copy(textColor = c) else it }
+                                        }
+                                    },
+                                    onSelectStrokeColor = { c ->
+                                        selectedOverlayId?.let { id ->
+                                            overlays = overlays.map { if (it.id == id) it.copy(strokeColor = c) else it }
+                                        }
+                                    },
+                                    onDeleteOverlay = {
+                                        selectedOverlayId?.let { id ->
+                                            overlays = overlays.filterNot { it.id == id }
+                                            selectedOverlayId = overlays.lastOrNull()?.id
+                                        }
+                                    }
+                                )
+                                EditorTab.AUDIO -> AudioToolPanel(
+                                    audioLabel = audioLabel,
+                                    audioDurationSec = (audioDurationMs / 1000f).coerceAtLeast(0f),
+                                    audioRange = audioRange,
+                                    videoHasAudio = videoHasAudio && videoUri != null,
+                                    isRecording = isRecording,
+                                    recordSeconds = recordSeconds,
+                                    isPlaying = isPlayingAudio,
+                                    onPickAudio = { audioPicker.launch("audio/*") },
+                                    onUseVideoAudio = {
+                                        val vUri = videoUri ?: return@AudioToolPanel
+                                        val durSec = (videoDurationMs / 1000f).coerceAtLeast(0.5f)
+                                        audioUri = vUri
+                                        audioLabel = "Suara dari video"
+                                        audioDurationMs = videoDurationMs
+                                        audioRange = clampRange(videoRange.start, videoRange.endInclusive, durSec)
+                                    },
+                                    onToggleRecord = {
+                                        if (isRecording) {
+                                            stopRecording()
+                                        } else {
+                                            val granted = ContextCompat.checkSelfPermission(
+                                                context,
+                                                Manifest.permission.RECORD_AUDIO
+                                            ) == PackageManager.PERMISSION_GRANTED
+                                            if (granted) startRecording()
+                                            else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                    },
+                                    onAudioRangeChange = { r ->
+                                        val maxDur = (audioDurationMs / 1000f).coerceAtLeast(0.5f)
+                                        audioRange = clampRange(r.start, r.endInclusive, maxDur)
+                                    },
+                                    onTogglePlay = {
+                                        val u = audioUri ?: return@AudioToolPanel
+                                        try {
+                                            if (isPlayingAudio && previewPlayer.isPlaying) {
+                                                previewPlayer.stop()
+                                                isPlayingAudio = false
+                                            } else {
+                                                previewPlayer.reset()
+                                                previewPlayer.setDataSource(context, u)
+                                                previewPlayer.setOnCompletionListener { isPlayingAudio = false }
+                                                previewPlayer.prepare()
+                                                previewPlayer.seekTo((audioRange.start * 1000f).toInt())
+                                                previewPlayer.start()
+                                                isPlayingAudio = true
+                                            }
+                                        } catch (_: Exception) {
+                                            isPlayingAudio = false
+                                        }
+                                    },
+                                    onClearAudio = {
+                                        try { if (previewPlayer.isPlaying) previewPlayer.stop() } catch (_: Exception) {}
+                                        isPlayingAudio = false
+                                        audioUri = null
+                                        audioLabel = null
+                                        audioDurationMs = 0L
+                                    }
+                                )
+                            }
+                        }
+
+                        // Expressive pill tab switcher
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            EditorTab.entries.forEach { tab ->
+                                val selected = tab == activeTab
+                                val tabCorner by animateDpAsState(
+                                    targetValue = if (selected) 24.dp else 14.dp,
+                                    animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+                                    label = "tab_corner"
+                                )
+                                val tabBg by animateColorAsState(
+                                    targetValue = if (selected) StixColors.AccentContainer else Color.Transparent,
+                                    label = "tab_bg"
+                                )
+                                val tabFg by animateColorAsState(
+                                    targetValue = if (selected) StixColors.AccentSoft else StixColors.TextSecondary,
+                                    label = "tab_fg"
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(50.dp)
+                                        .clip(RoundedCornerShape(tabCorner))
+                                        .background(tabBg)
+                                        .clickable { activeTab = tab },
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = tab.label,
+                                        tint = tabFg,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = tab.label,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = tabFg
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                val isFreehandActive = activeTab == EditorTab.CROP && shape == CropShape.FREEHAND
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .border(
+                            width = if (isFreehandActive) 2.dp else 1.dp,
+                            color = if (isFreehandActive) StixColors.Accent else StixColors.OutlineVariant,
+                            shape = RoundedCornerShape(26.dp)
+                        )
+                        .onSizeChanged { canvasSize = it }
+                        .pointerInput(isFreehandActive, canvasSize) {
+                            if (isFreehandActive) {
+                                detectDragGestures(
+                                    onDragStart = { offset ->
+                                        val nx = (offset.x / canvasSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        val ny = (offset.y / canvasSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        freehandPoints = listOf(nx to ny)
+                                    },
+                                    onDrag = { change, _ ->
+                                        change.consume()
+                                        val nx = (change.position.x / canvasSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        val ny = (change.position.y / canvasSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        freehandPoints = freehandPoints + (nx to ny)
+                                    }
+                                )
+                            }
+                        }
+                        .pointerInput(isFreehandActive, overlays, canvasSize) {
+                            if (!isFreehandActive && overlays.isNotEmpty()) {
+                                detectTapGestures { tapOffset ->
+                                    val w = canvasSize.width.coerceAtLeast(1).toFloat()
+                                    val h = canvasSize.height.coerceAtLeast(1).toFloat()
+                                    val nx = tapOffset.x / w
+                                    val ny = tapOffset.y / h
+                                    val nearest = overlays.minByOrNull { ov ->
+                                        hypot(ov.normX - nx, ov.normY - ny)
+                                    }
+                                    if (nearest != null && hypot(nearest.normX - nx, nearest.normY - ny) < 0.28f) {
+                                        selectedOverlayId = nearest.id
+                                    }
+                                }
+                            }
+                        }
+                        .pointerInput(isFreehandActive, selectedOverlayId, canvasSize) {
+                            if (!isFreehandActive) {
+                                detectTransformGestures { _, pan, zoom, rotation ->
+                                    val selId = selectedOverlayId ?: overlays.lastOrNull()?.id ?: return@detectTransformGestures
+                                    overlays = overlays.map { ov ->
+                                        if (ov.id == selId) {
+                                            ov.copy(
+                                                normX = (ov.normX + pan.x / canvasSize.width.coerceAtLeast(1)).coerceIn(0.05f, 0.95f),
+                                                normY = (ov.normY + pan.y / canvasSize.height.coerceAtLeast(1)).coerceIn(0.05f, 0.95f),
+                                                scale = (ov.scale * zoom).coerceIn(0.35f, 3.2f),
+                                                rotation = ov.rotation + rotation
+                                            )
+                                        } else ov
+                                    }
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    // Subtle cutting-mat checkerboard
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val step = size.width / 16f
+                        val cellColor = Color(0xFF1A1E24)
+                        for (r in 0 until 16) {
+                            for (c in 0 until 16) {
+                                if ((r + c) % 2 == 0) {
+                                    drawRect(
+                                        color = cellColor,
+                                        topLeft = Offset(c * step, r * step),
+                                        size = Size(step, step)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (baseCroppedBitmap != null) {
+                        Image(
+                            bitmap = baseCroppedBitmap.asImageBitmap(),
+                            contentDescription = "Preview stiker",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Fit
+                        )
+                    } else {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(24.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (pack.isAnimatedPack) Icons.Rounded.Videocam else Icons.Rounded.Image,
+                                    contentDescription = null,
+                                    tint = StixColors.Accent,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
                             Text(
-                                text = tab.label,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (selected) StixColors.Accent else StixColors.TextSecondary
+                                text = if (pack.isAnimatedPack) "Pilih video atau foto dari panel Media" else "Pilih foto dari panel Media",
+                                style = MaterialTheme.typography.bodyMedium
                             )
+                        }
+                    }
+
+                    // 120fps Live Text Overlay Canvas (zero bitmap reallocation while dragging/zooming)
+                    if (overlays.isNotEmpty()) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val scaleFactor = size.width / StickerRenderer.STICKER_SIZE.toFloat()
+                            val nativeCanvas = drawContext.canvas.nativeCanvas
+                            overlays.forEach { ov ->
+                                if (ov.text.isBlank()) return@forEach
+                                val tf = StickerRenderer.resolveTypeface(ov.fontId, repository)
+                                val textPx = 54f * ov.scale.coerceIn(0.35f, 3.2f) * scaleFactor
+                                val strokePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                                    typeface = tf
+                                    textSize = textPx
+                                    textAlign = AndroidPaint.Align.CENTER
+                                    style = AndroidPaint.Style.STROKE
+                                    strokeWidth = (54f * ov.scale.coerceIn(0.35f, 3.2f) * 0.16f).coerceIn(4f, 16f) * scaleFactor
+                                    strokeJoin = AndroidPaint.Join.ROUND
+                                    color = ov.strokeColor
+                                }
+                                val fillPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                                    typeface = tf
+                                    textSize = textPx
+                                    textAlign = AndroidPaint.Align.CENTER
+                                    style = AndroidPaint.Style.FILL
+                                    color = ov.textColor
+                                }
+                                val cx = ov.normX * size.width
+                                val cy = ov.normY * size.height
+                                val lines = ov.text.split("\n")
+                                val lineHeight = textPx * 1.15f
+                                val startY = -((lines.size - 1) * lineHeight) / 2f - (fillPaint.descent() + fillPaint.ascent()) / 2f
+
+                                nativeCanvas.save()
+                                nativeCanvas.translate(cx, cy)
+                                nativeCanvas.rotate(ov.rotation)
+                                if (activeTab == EditorTab.TEXT && ov.id == selectedOverlayId) {
+                                    val maxW = lines.maxOfOrNull { fillPaint.measureText(it) } ?: 60f
+                                    val totalH = lines.size * lineHeight
+                                    val pad = 12f * scaleFactor
+                                    val boxPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                                        color = 0xFF2EE68A.toInt()
+                                        style = AndroidPaint.Style.STROKE
+                                        strokeWidth = 2.5f
+                                    }
+                                    nativeCanvas.drawRoundRect(
+                                        -maxW / 2f - pad,
+                                        -totalH / 2f - pad * 0.6f,
+                                        maxW / 2f + pad,
+                                        totalH / 2f + pad * 0.6f,
+                                        14f,
+                                        14f,
+                                        boxPaint
+                                    )
+                                }
+                                lines.forEachIndexed { idx, line ->
+                                    val y = startY + idx * lineHeight
+                                    nativeCanvas.drawText(line, 0f, y, strokePaint)
+                                    nativeCanvas.drawText(line, 0f, y, fillPaint)
+                                }
+                                nativeCanvas.restore()
+                            }
+                        }
+                    }
+
+                    // Live freehand lasso outline while in Bebas crop mode
+                    if (isFreehandActive && freehandPoints.size >= 2) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val path = Path().apply {
+                                val first = freehandPoints.first()
+                                moveTo(first.first * size.width, first.second * size.height)
+                                for (i in 1 until freehandPoints.size) {
+                                    val pt = freehandPoints[i]
+                                    lineTo(pt.first * size.width, pt.second * size.height)
+                                }
+                                close()
+                            }
+                            drawPath(
+                                path = path,
+                                color = StixColors.Accent,
+                                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            )
+                        }
+                    }
+
+                    // Subtle gesture hint pill
+                    if (isFreehandActive) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 12.dp)
+                                .clip(CircleShape)
+                                .background(StixColors.Background.copy(alpha = 0.88f))
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                        ) {
+                            Text("Gambar bentuk bebas dengan jari", fontSize = 11.sp, color = StixColors.AccentSoft)
+                        }
+                    } else if (overlays.isNotEmpty() && activeTab == EditorTab.TEXT) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 12.dp)
+                                .clip(CircleShape)
+                                .background(StixColors.Background.copy(alpha = 0.88f))
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                        ) {
+                            Text("Ketuk teks untuk pilih • Geser, cubit zoom, putar", fontSize = 11.sp, color = StixColors.TextSecondary)
                         }
                     }
                 }
             }
         }
-    ) { innerPadding ->
-        // Center 1:1 Studio Cutting Mat Canvas
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(20.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            val isFreehandActive = activeTab == EditorTab.CROP && shape == CropShape.FREEHAND
+
+        // Live Save Progress Scrim & Card
+        if (isSaving) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(StixColors.Surface)
-                    .border(
-                        1.dp,
-                        if (isFreehandActive) StixColors.Accent else StixColors.HairlineStrong,
-                        RoundedCornerShape(16.dp)
-                    )
-                    .onSizeChanged { canvasSize = it }
-                    .pointerInput(isFreehandActive, canvasSize) {
-                        if (isFreehandActive) {
-                            detectDragGestures(
-                                onDragStart = { offset ->
-                                    val nx = (offset.x / canvasSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    val ny = (offset.y / canvasSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    freehandPoints = listOf(nx to ny)
-                                },
-                                onDrag = { change, _ ->
-                                    change.consume()
-                                    val nx = (change.position.x / canvasSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    val ny = (change.position.y / canvasSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    freehandPoints = freehandPoints + (nx to ny)
-                                }
-                            )
-                        }
-                    }
-                    .pointerInput(isFreehandActive, selectedOverlayId, canvasSize) {
-                        if (!isFreehandActive) {
-                            detectTransformGestures { _, pan, zoom, rotation ->
-                                val selId = selectedOverlayId ?: overlays.lastOrNull()?.id ?: return@detectTransformGestures
-                                overlays = overlays.map { ov ->
-                                    if (ov.id == selId) {
-                                        ov.copy(
-                                            normX = (ov.normX + pan.x / canvasSize.width.coerceAtLeast(1)).coerceIn(0.05f, 0.95f),
-                                            normY = (ov.normY + pan.y / canvasSize.height.coerceAtLeast(1)).coerceIn(0.05f, 0.95f),
-                                            scale = (ov.scale * zoom).coerceIn(0.35f, 3.2f),
-                                            rotation = ov.rotation + rotation
-                                        )
-                                    } else ov
-                                }
-                            }
-                        }
-                    },
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .clickable(enabled = false) {},
                 contentAlignment = Alignment.Center
             ) {
-                // Subtle cutting-mat grid
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val step = size.width / 16f
-                    val cellColor = Color(0xFF1A1E24)
-                    for (r in 0 until 16) {
-                        for (c in 0 until 16) {
-                            if ((r + c) % 2 == 0) {
-                                drawRect(
-                                    color = cellColor,
-                                    topLeft = Offset(c * step, r * step),
-                                    size = Size(step, step)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (previewBitmap != null) {
-                    Image(
-                        bitmap = previewBitmap.asImageBitmap(),
-                        contentDescription = "Preview stiker",
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Fit
-                    )
-                } else {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(24.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (pack.isAnimatedPack) Icons.Rounded.Videocam else Icons.Rounded.Image,
-                            contentDescription = null,
-                            tint = StixColors.TextMuted,
-                            modifier = Modifier.size(32.dp)
-                        )
-                        Text(
-                            text = if (pack.isAnimatedPack) "Pilih video atau foto dari panel Media" else "Pilih foto dari panel Media",
-                            fontSize = 13.sp,
-                            color = StixColors.TextSecondary
-                        )
-                    }
-                }
-
-                // Draw live freehand lasso outline while in Bebas crop mode
-                if (isFreehandActive && freehandPoints.size >= 2) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val path = Path().apply {
-                            val first = freehandPoints.first()
-                            moveTo(first.first * size.width, first.second * size.height)
-                            for (i in 1 until freehandPoints.size) {
-                                val pt = freehandPoints[i]
-                                lineTo(pt.first * size.width, pt.second * size.height)
-                            }
-                            close()
-                        }
-                        drawPath(
-                            path = path,
-                            color = StixColors.Accent,
-                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                        )
-                    }
-                }
-
-                // Subtle gesture hint pill at top of canvas
-                if (isFreehandActive) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 10.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(StixColors.Background.copy(alpha = 0.85f))
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text("Gambar bentuk bebas dengan jari", fontSize = 11.sp, color = StixColors.Accent)
-                    }
-                } else if (overlays.isNotEmpty() && activeTab == EditorTab.TEXT) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 10.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(StixColors.Background.copy(alpha = 0.85f))
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text("Geser, cubit zoom, atau putar teks di kanvas", fontSize = 11.sp, color = StixColors.TextSecondary)
-                    }
-                }
+                SaveProgressCard(
+                    progress = saveProgress,
+                    stageLabel = saveStage
+                )
             }
         }
     }
@@ -834,7 +1067,7 @@ fun StickerEditorScreen(
     if (showAddTextDialog) {
         val fieldColors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = StixColors.Accent,
-            unfocusedBorderColor = StixColors.HairlineStrong,
+            unfocusedBorderColor = StixColors.Outline,
             focusedTextColor = StixColors.TextPrimary,
             unfocusedTextColor = StixColors.TextPrimary,
             focusedLabelColor = StixColors.Accent,
@@ -843,15 +1076,16 @@ fun StickerEditorScreen(
         )
         AlertDialog(
             onDismissRequest = { showAddTextDialog = false },
-            containerColor = StixColors.Surface,
-            shape = RoundedCornerShape(16.dp),
-            title = { Text("Tambah teks meme", color = StixColors.TextPrimary, fontSize = 17.sp) },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("Tambah teks meme", style = MaterialTheme.typography.titleLarge) },
             text = {
                 OutlinedTextField(
                     value = editingTextDraft,
                     onValueChange = { editingTextDraft = it },
                     label = { Text("Tulis teks stiker") },
                     maxLines = 3,
+                    shape = RoundedCornerShape(16.dp),
                     colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -872,12 +1106,12 @@ fun StickerEditorScreen(
                         showAddTextDialog = false
                     },
                     enabled = editingTextDraft.isNotBlank(),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = StixColors.Accent,
                         contentColor = StixColors.OnAccent
                     )
-                ) { Text("Tambah") }
+                ) { Text("Tambah", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
                 TextButton(onClick = { showAddTextDialog = false }) {
@@ -907,58 +1141,58 @@ private fun MediaToolPanel(
                 onClick = onPickImage,
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp),
-                shape = RoundedCornerShape(10.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, StixColors.HairlineStrong),
+                    .height(46.dp),
+                shape = CircleShape,
+                border = BorderStroke(1.dp, StixColors.Outline),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = StixColors.TextPrimary)
             ) {
-                Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(17.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Pilih foto", fontSize = 13.sp)
+                Text("Pilih foto", fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
             OutlinedButton(
                 onClick = onPickVideo,
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp),
-                shape = RoundedCornerShape(10.dp),
-                border = androidx.compose.foundation.BorderStroke(
+                    .height(46.dp),
+                shape = CircleShape,
+                border = BorderStroke(
                     1.dp,
-                    if (isAnimatedPack) StixColors.Accent.copy(alpha = 0.5f) else StixColors.HairlineStrong
+                    if (isAnimatedPack) StixColors.Accent.copy(alpha = 0.6f) else StixColors.Outline
                 ),
                 colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = if (isAnimatedPack) StixColors.Accent else StixColors.TextPrimary
+                    contentColor = if (isAnimatedPack) StixColors.AccentSoft else StixColors.TextPrimary
                 )
             ) {
-                Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(17.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Pilih video", fontSize = 13.sp)
+                Text("Pilih video", fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
         }
 
-        if (hasVideo && isAnimatedPack) {
-            val durStr = String.format(Locale.US, "%.1fs – %.1fs", videoRange.start, videoRange.endInclusive)
+        if (hasVideo && isAnimatedPack && videoDurationSec > 0.6f) {
+            val safeMax = videoDurationSec.coerceAtLeast(0.6f)
+            val safeVal = clampRange(videoRange.start, videoRange.endInclusive, safeMax)
+            val span = (safeVal.endInclusive - safeVal.start).coerceAtLeast(0.3f)
+            val durStr = String.format(Locale.US, "%.1fs – %.1fs (%.1fs)", safeVal.start, safeVal.endInclusive, span)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("Potong klip video (maks 9.5 dtk)", fontSize = 12.sp, color = StixColors.TextSecondary)
+                Text("Potong klip (maks 60 dtk)", fontSize = 12.sp, color = StixColors.TextSecondary)
                 Text(
                     durStr,
                     style = TextStyle(fontSize = 12.sp, color = StixColors.Accent, fontFeatureSettings = "tnum")
                 )
             }
             RangeSlider(
-                value = videoRange,
-                onValueChange = { r ->
-                    val end = r.endInclusive.coerceAtMost(r.start + 9.5f)
-                    onVideoRangeChange(r.start..end.coerceAtLeast(r.start + 0.4f))
-                },
-                valueRange = 0f..videoDurationSec.coerceAtLeast(1f),
+                value = safeVal,
+                onValueChange = { onVideoRangeChange(it) },
+                valueRange = 0f..safeMax,
                 colors = SliderDefaults.colors(
                     thumbColor = StixColors.Accent,
                     activeTrackColor = StixColors.Accent,
-                    inactiveTrackColor = StixColors.SurfaceRaised
+                    inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                 )
             )
         }
@@ -984,7 +1218,7 @@ private fun CropToolPanel(
         ) {
             Text("Rasio", fontSize = 12.sp, color = StixColors.TextSecondary, modifier = Modifier.width(46.dp))
             CropRatio.entries.forEach { r ->
-                ToolChip(
+                ExpressiveMorphChip(
                     label = r.label,
                     selected = ratio == r,
                     onClick = { onRatioChange(r) }
@@ -1001,14 +1235,14 @@ private fun CropToolPanel(
         ) {
             Text("Bentuk", fontSize = 12.sp, color = StixColors.TextSecondary, modifier = Modifier.width(46.dp))
             CropShape.entries.forEach { s ->
-                ToolChip(
+                ExpressiveMorphChip(
                     label = s.label,
                     selected = shape == s,
                     onClick = { onShapeChange(s) }
                 )
             }
             if (shape == CropShape.FREEHAND && hasFreehand) {
-                ToolChip(
+                ExpressiveMorphChip(
                     label = "Reset",
                     selected = false,
                     onClick = onClearFreehand
@@ -1031,7 +1265,7 @@ private fun CropToolPanel(
                     colors = SliderDefaults.colors(
                         thumbColor = StixColors.Accent,
                         activeTrackColor = StixColors.Accent,
-                        inactiveTrackColor = StixColors.SurfaceRaised
+                        inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                     )
                 )
             }
@@ -1059,42 +1293,41 @@ private fun TextToolPanel(
                 onClick = onAddText,
                 modifier = Modifier
                     .weight(1f)
-                    .height(40.dp),
-                shape = RoundedCornerShape(8.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, StixColors.HairlineStrong),
+                    .height(42.dp),
+                shape = CircleShape,
+                border = BorderStroke(1.dp, StixColors.Outline),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = StixColors.TextPrimary)
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Teks", fontSize = 12.sp)
+                Text("Teks", fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
             OutlinedButton(
                 onClick = onImportFont,
                 modifier = Modifier
                     .weight(1.2f)
-                    .height(40.dp),
-                shape = RoundedCornerShape(8.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, StixColors.Accent.copy(alpha = 0.45f)),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = StixColors.Accent)
+                    .height(42.dp),
+                shape = CircleShape,
+                border = BorderStroke(1.dp, StixColors.Accent.copy(alpha = 0.5f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = StixColors.AccentSoft)
             ) {
                 Icon(Icons.Rounded.FontDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Impor font", fontSize = 12.sp)
+                Text("Impor font", fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
             if (selectedOverlay != null) {
                 IconButton(
                     onClick = onDeleteOverlay,
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(StixColors.DangerTint)
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(StixColors.DangerContainer)
                 ) {
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Hapus teks", tint = StixColors.Danger, modifier = Modifier.size(18.dp))
                 }
             }
         }
 
-        // Font selector chips
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1102,7 +1335,7 @@ private fun TextToolPanel(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             fonts.forEach { f ->
-                ToolChip(
+                ExpressiveMorphChip(
                     label = f.displayName,
                     selected = selectedOverlay?.fontId == f.id,
                     onClick = { onSelectFont(f.id) }
@@ -1172,25 +1405,25 @@ private fun AudioToolPanel(
                 onClick = onPickAudio,
                 modifier = Modifier
                     .weight(1f)
-                    .height(40.dp),
-                shape = RoundedCornerShape(8.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, StixColors.HairlineStrong),
+                    .height(42.dp),
+                shape = CircleShape,
+                border = BorderStroke(1.dp, StixColors.Outline),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = StixColors.TextPrimary)
             ) {
                 Icon(Icons.Rounded.Audiotrack, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("File audio", fontSize = 12.sp)
+                Text("File", fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
 
             OutlinedButton(
                 onClick = onToggleRecord,
                 modifier = Modifier
                     .weight(1f)
-                    .height(40.dp),
-                shape = RoundedCornerShape(8.dp),
-                border = androidx.compose.foundation.BorderStroke(
+                    .height(42.dp),
+                shape = CircleShape,
+                border = BorderStroke(
                     1.dp,
-                    if (isRecording) StixColors.Danger else StixColors.HairlineStrong
+                    if (isRecording) StixColors.Danger else StixColors.Outline
                 ),
                 colors = ButtonDefaults.outlinedButtonColors(
                     contentColor = if (isRecording) StixColors.Danger else StixColors.TextPrimary
@@ -1202,7 +1435,7 @@ private fun AudioToolPanel(
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(Modifier.width(4.dp))
-                Text(if (isRecording) "Stop (${recordSeconds}s)" else "Rekam", fontSize = 12.sp)
+                Text(if (isRecording) "Stop (${recordSeconds}s)" else "Rekam", fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
 
             if (videoHasAudio) {
@@ -1210,17 +1443,21 @@ private fun AudioToolPanel(
                     onClick = onUseVideoAudio,
                     modifier = Modifier
                         .weight(1f)
-                        .height(40.dp),
-                    shape = RoundedCornerShape(8.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, StixColors.Accent.copy(alpha = 0.45f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StixColors.Accent)
+                        .height(42.dp),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, StixColors.Accent.copy(alpha = 0.5f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StixColors.AccentSoft)
                 ) {
-                    Text("Dari video", fontSize = 12.sp)
+                    Text("Dari video", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
 
         if (audioLabel != null && audioDurationSec > 0f) {
+            val safeMax = audioDurationSec.coerceAtLeast(0.6f)
+            val safeVal = clampRange(audioRange.start, audioRange.endInclusive, safeMax)
+            val span = (safeVal.endInclusive - safeVal.start).coerceAtLeast(0.3f)
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1228,28 +1465,28 @@ private fun AudioToolPanel(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     IconButton(
                         onClick = onTogglePlay,
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(38.dp)
                             .clip(CircleShape)
-                            .background(StixColors.AccentTint)
+                            .background(StixColors.AccentContainer)
                     ) {
                         Icon(
                             if (isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                             contentDescription = "Putar audio",
-                            tint = StixColors.Accent,
-                            modifier = Modifier.size(18.dp)
+                            tint = StixColors.AccentSoft,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                     Column {
-                        Text(audioLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = StixColors.TextPrimary)
-                        val span = String.format(Locale.US, "%.1fs – %.1fs (maks 10s)", audioRange.start, audioRange.endInclusive)
+                        Text(audioLabel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = StixColors.TextPrimary)
+                        val spanTxt = String.format(Locale.US, "%.1fs – %.1fs (%.1fs / maks 60s)", safeVal.start, safeVal.endInclusive, span)
                         Text(
-                            span,
-                            style = TextStyle(fontSize = 11.sp, color = StixColors.TextMuted, fontFeatureSettings = "tnum")
+                            spanTxt,
+                            style = TextStyle(fontSize = 11.sp, color = StixColors.TextSecondary, fontFeatureSettings = "tnum")
                         )
                     }
                 }
@@ -1258,54 +1495,32 @@ private fun AudioToolPanel(
                 }
             }
 
-            if (audioDurationSec > 1.0f) {
+            if (audioDurationSec > 0.8f) {
                 RangeSlider(
-                    value = audioRange,
+                    value = safeVal,
                     onValueChange = onAudioRangeChange,
-                    valueRange = 0f..audioDurationSec,
+                    valueRange = 0f..safeMax,
                     colors = SliderDefaults.colors(
                         thumbColor = StixColors.Accent,
                         activeTrackColor = StixColors.Accent,
-                        inactiveTrackColor = StixColors.SurfaceRaised
+                        inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                     )
+                )
+            }
+            if (span > 10.0f) {
+                Text(
+                    text = "Durasi >10 dtk didukung Stix; WhatsApp merekomendasikan ≤10 dtk untuk stiker bersuara.",
+                    fontSize = 11.sp,
+                    color = StixColors.TextMuted
                 )
             }
         } else {
             Text(
-                text = "Opsional — tambahkan suara hingga 10 detik untuk membuat stiker audio WhatsApp native.",
+                text = "Tambahkan suara hingga 60 detik dari file audio, rekaman mic, atau suara video.",
                 fontSize = 12.sp,
-                color = StixColors.TextMuted
+                color = StixColors.TextSecondary
             )
         }
-    }
-}
-
-@Composable
-private fun ToolChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .height(34.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) StixColors.AccentTint else StixColors.SurfaceRaised)
-            .border(
-                1.dp,
-                if (selected) StixColors.Accent else StixColors.Hairline,
-                RoundedCornerShape(8.dp)
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            color = if (selected) StixColors.Accent else StixColors.TextSecondary
-        )
     }
 }
 
@@ -1317,12 +1532,12 @@ private fun ColorDot(
 ) {
     Box(
         modifier = Modifier
-            .size(22.dp)
+            .size(24.dp)
             .clip(CircleShape)
             .background(Color(colorInt))
             .border(
-                width = if (selected) 2.dp else 1.dp,
-                color = if (selected) StixColors.Accent else StixColors.HairlineStrong,
+                width = if (selected) 2.5.dp else 1.dp,
+                color = if (selected) StixColors.Accent else StixColors.Outline,
                 shape = CircleShape
             )
             .clickable(onClick = onClick)

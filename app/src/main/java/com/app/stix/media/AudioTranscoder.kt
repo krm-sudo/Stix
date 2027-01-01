@@ -13,12 +13,19 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Pure-Android audio extractor & transcoder for WhatsApp Native Sticker Sounds (2.26.48.10+).
- * Outputs clean AAC-LC mono .m4a (<= 9.8s, <= 256 KB, zero edit-list via MediaMuxer).
+ * Fast Pure-Android audio extractor & transcoder for WhatsApp Native Sticker Sounds.
+ * Supports up to 60 seconds with adaptive bitrate (48k/32k/24k) and guaranteed EOS termination.
  */
 object AudioTranscoder {
-    const val MAX_SOUND_MS = 9800L
-    const val MAX_SOUND_BYTES = 250 * 1024
+    const val MAX_SOUND_MS = 60_000L
+    private const val TIMEOUT_US = 2_000L
+    private const val MAX_TRANSCODE_WALL_MS = 25_000L
+
+    data class TranscodeResult(
+        val success: Boolean,
+        val sizeBytes: Int = 0,
+        val error: String? = null
+    )
 
     fun getMediaDurationMs(context: Context, uri: Uri): Long {
         val retriever = MediaMetadataRetriever()
@@ -60,9 +67,17 @@ object AudioTranscoder {
         startMs: Long,
         endMs: Long,
         outFile: File
-    ): Boolean {
+    ): TranscodeResult {
+        val clipDurMs = (endMs - startMs).coerceIn(300L, MAX_SOUND_MS)
         val clampedStartUs = startMs.coerceAtLeast(0L) * 1000L
-        val clampedEndUs = (startMs + (endMs - startMs).coerceIn(300L, MAX_SOUND_MS)) * 1000L
+        val clampedEndUs = clampedStartUs + clipDurMs * 1000L
+
+        // Adaptive bitrate so longer clips (up to 60s) stay compact and fast
+        val targetBitrate = when {
+            clipDurMs <= 10_000L -> 48_000
+            clipDurMs <= 25_000L -> 32_000
+            else -> 24_000
+        }
 
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
@@ -82,13 +97,16 @@ object AudioTranscoder {
                     break
                 }
             }
-            if (audioTrackIndex < 0 || inputFormat == null) return false
+            if (audioTrackIndex < 0 || inputFormat == null) {
+                return TranscodeResult(false, 0, "Track audio tidak ditemukan")
+            }
 
             extractor.selectTrack(audioTrackIndex)
             extractor.seekTo(clampedStartUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
 
-            val inMime = inputFormat.getString(MediaFormat.KEY_MIME) ?: return false
-            val inSampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            val inMime = inputFormat.getString(MediaFormat.KEY_MIME)
+                ?: return TranscodeResult(false, 0, "Format audio tidak didukung")
+            val inSampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8000, 48000)
             val inChannels = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
 
             decoder = MediaCodec.createDecoderByType(inMime).apply {
@@ -98,7 +116,7 @@ object AudioTranscoder {
 
             val encFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, inSampleRate, 1).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                setInteger(MediaFormat.KEY_BIT_RATE, 48_000)
+                setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
             }
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
@@ -115,13 +133,19 @@ object AudioTranscoder {
             val encInfo = MediaCodec.BufferInfo()
             var extractorDone = false
             var decoderDone = false
+            var eosSentToEncoder = false
             var encoderDone = false
             var totalMonoSamples = 0L
+            val startedWall = System.currentTimeMillis()
 
             while (!encoderDone) {
-                // Feed extractor -> decoder
+                if (System.currentTimeMillis() - startedWall > MAX_TRANSCODE_WALL_MS) {
+                    return TranscodeResult(false, 0, "Proses audio melebihi batas waktu")
+                }
+
+                // 1. Feed extractor -> decoder
                 if (!extractorDone) {
-                    val inIdx = decoder.dequeueInputBuffer(10_000)
+                    val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
                     if (inIdx >= 0) {
                         val inBuf = decoder.getInputBuffer(inIdx)!!
                         val sampleSize = extractor.readSampleData(inBuf, 0)
@@ -136,9 +160,9 @@ object AudioTranscoder {
                     }
                 }
 
-                // Drain decoder -> downmix to mono PCM -> feed encoder
+                // 2. Drain decoder -> mono PCM -> feed encoder
                 if (!decoderDone) {
-                    val outIdx = decoder.dequeueOutputBuffer(decInfo, 10_000)
+                    val outIdx = decoder.dequeueOutputBuffer(decInfo, TIMEOUT_US)
                     if (outIdx >= 0) {
                         val decBuf = decoder.getOutputBuffer(outIdx)!!
                         val isEos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
@@ -146,7 +170,7 @@ object AudioTranscoder {
                             val monoBytes = downmixToMono(decBuf, decInfo.offset, decInfo.size, inChannels)
                             var offset = 0
                             while (offset < monoBytes.size) {
-                                val encInIdx = encoder.dequeueInputBuffer(10_000)
+                                val encInIdx = encoder.dequeueInputBuffer(TIMEOUT_US)
                                 if (encInIdx >= 0) {
                                     val encInBuf = encoder.getInputBuffer(encInIdx)!!
                                     encInBuf.clear()
@@ -170,16 +194,21 @@ object AudioTranscoder {
                         decoder.releaseOutputBuffer(outIdx, false)
                         if (isEos) {
                             decoderDone = true
-                            val encInIdx = encoder.dequeueInputBuffer(10_000)
-                            if (encInIdx >= 0) {
-                                val ptsUs = (totalMonoSamples * 1_000_000L) / inSampleRate
-                                encoder.queueInputBuffer(encInIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            }
                         }
                     }
                 }
 
-                // Drain encoder -> muxer
+                // 3. Guaranteed EOS delivery to encoder (retries if input buffer was temporarily busy)
+                if (decoderDone && !eosSentToEncoder) {
+                    val encInIdx = encoder.dequeueInputBuffer(TIMEOUT_US)
+                    if (encInIdx >= 0) {
+                        val ptsUs = (totalMonoSamples * 1_000_000L) / inSampleRate
+                        encoder.queueInputBuffer(encInIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        eosSentToEncoder = true
+                    }
+                }
+
+                // 4. Drain encoder -> muxer
                 val reachedEos = drainEncoder(encoder, encInfo, muxer, { fmt ->
                     if (!muxerStarted) {
                         muxerTrackIndex = muxer.addTrack(fmt)
@@ -193,10 +222,16 @@ object AudioTranscoder {
             if (muxerStarted) {
                 muxer.stop()
             }
-            outFile.exists() && outFile.length() in 500..MAX_SOUND_BYTES
-        } catch (_: Exception) {
+            val size = if (outFile.exists()) outFile.length().toInt() else 0
+            if (size >= 400) {
+                TranscodeResult(true, size)
+            } else {
+                outFile.delete()
+                TranscodeResult(false, 0, "File audio hasil kompresi kosong")
+            }
+        } catch (e: Exception) {
             outFile.delete()
-            false
+            TranscodeResult(false, 0, e.message ?: "Gagal mengompres audio")
         } finally {
             try { decoder?.stop(); decoder?.release() } catch (_: Exception) {}
             try { encoder?.stop(); encoder?.release() } catch (_: Exception) {}
@@ -214,7 +249,7 @@ object AudioTranscoder {
         muxerStartedProvider: () -> Boolean
     ): Boolean {
         while (true) {
-            val idx = encoder.dequeueOutputBuffer(info, 5_000)
+            val idx = encoder.dequeueOutputBuffer(info, TIMEOUT_US)
             when {
                 idx == MediaCodec.INFO_TRY_AGAIN_LATER -> return false
                 idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {

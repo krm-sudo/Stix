@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -14,8 +15,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import com.app.stix.data.PackMode
 import com.app.stix.data.StickerPack
 import com.app.stix.data.StickerRepository
 import com.app.stix.provider.WhatsAppBridge
@@ -23,6 +26,9 @@ import com.app.stix.ui.screens.HomeScreen
 import com.app.stix.ui.screens.PackDetailScreen
 import com.app.stix.ui.screens.StickerEditorScreen
 import com.app.stix.ui.theme.StixTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private sealed interface StixRoute {
     data object Home : StixRoute
@@ -48,21 +54,24 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun StixApp() {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val repository = remember { StickerRepository(context.applicationContext) }
 
     var packs by remember { mutableStateOf(repository.loadPacks()) }
     var whitelistedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var route by remember { mutableStateOf<StixRoute>(StixRoute.Home) }
 
-    fun refreshWhitelist(list: List<StickerPack>) {
-        whitelistedIds = list
-            .filter { WhatsAppBridge.isPackWhitelisted(context, it.identifier) }
-            .map { it.identifier }
-            .toSet()
+    suspend fun refreshWhitelistAsync(list: List<StickerPack>) {
+        val ids = withContext(Dispatchers.IO) {
+            list.filter { WhatsAppBridge.isPackWhitelisted(context, it.identifier) }
+                .map { it.identifier }
+                .toSet()
+        }
+        whitelistedIds = ids
     }
 
     LaunchedEffect(packs) {
-        refreshWhitelist(packs)
+        refreshWhitelistAsync(packs)
     }
 
     val waLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -72,8 +81,11 @@ private fun StixApp() {
                 Toast.makeText(context, "WhatsApp: $validationError", Toast.LENGTH_LONG).show()
             }
         }
-        packs = repository.loadPacks()
-        refreshWhitelist(packs)
+        scope.launch {
+            val fresh = withContext(Dispatchers.IO) { repository.loadPacks() }
+            packs = fresh
+            refreshWhitelistAsync(fresh)
+        }
     }
 
     when (val r = route) {
@@ -82,10 +94,9 @@ private fun StixApp() {
                 packs = packs,
                 whitelistedIds = whitelistedIds,
                 repository = repository,
-                onCreatePack = { name, author, isAnimated ->
-                    val created = repository.createPack(name, author, isAnimated)
+                onCreatePack = { name, author, mode, isAnimated ->
+                    val created = repository.createPack(name, author, mode, isAnimated)
                     packs = repository.loadPacks()
-                    // Straight into Ruang Edit right after Pack + Author creation
                     route = StixRoute.Editor(created.identifier)
                 },
                 onOpenPack = { pack ->
@@ -95,6 +106,9 @@ private fun StixApp() {
         }
 
         is StixRoute.PackDetail -> {
+            BackHandler {
+                route = StixRoute.Home
+            }
             val pack = packs.find { it.identifier == r.packId }
             if (pack == null) {
                 route = StixRoute.Home

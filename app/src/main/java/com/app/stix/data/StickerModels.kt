@@ -2,6 +2,19 @@ package com.app.stix.data
 
 import androidx.compose.runtime.Immutable
 
+enum class PackMode(val label: String, val shortLabel: String) {
+    PHOTO("Stiker Foto", "Foto"),
+    VIDEO("Stiker Video / GIF", "Video"),
+    AUDIO("Stiker Audio", "Audio");
+
+    companion object {
+        fun fromStored(raw: String?, isAnimatedFallback: Boolean): PackMode {
+            return entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+                ?: if (isAnimatedFallback) VIDEO else PHOTO
+        }
+    }
+}
+
 @Immutable
 data class StickerItem(
     val id: String,
@@ -22,6 +35,7 @@ data class StickerPack(
     val trayImageFile: String = "tray.png",
     val imageDataVersion: Int = 1,
     val isAnimatedPack: Boolean = false,
+    val packMode: PackMode = if (isAnimatedPack) PackMode.VIDEO else PackMode.PHOTO,
     val stickers: List<StickerItem> = emptyList(),
     val createdAt: Long = System.currentTimeMillis()
 ) {

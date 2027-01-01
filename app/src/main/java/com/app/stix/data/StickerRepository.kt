@@ -65,6 +65,8 @@ class StickerRepository(private val context: Context) {
                         )
                     )
                 }
+                val isAnim = obj.optBoolean("isAnimatedPack", false)
+                val mode = PackMode.fromStored(obj.optString("packMode", ""), isAnim)
                 result.add(
                     StickerPack(
                         identifier = obj.getString("identifier"),
@@ -72,7 +74,8 @@ class StickerRepository(private val context: Context) {
                         publisher = obj.getString("publisher"),
                         trayImageFile = obj.optString("trayImageFile", "tray.png"),
                         imageDataVersion = obj.optInt("imageDataVersion", 1),
-                        isAnimatedPack = obj.optBoolean("isAnimatedPack", false),
+                        isAnimatedPack = isAnim,
+                        packMode = mode,
                         stickers = stickers,
                         createdAt = obj.optLong("createdAt", System.currentTimeMillis())
                     )
@@ -111,18 +114,28 @@ class StickerRepository(private val context: Context) {
                     put("trayImageFile", p.trayImageFile)
                     put("imageDataVersion", p.imageDataVersion)
                     put("isAnimatedPack", p.isAnimatedPack)
+                    put("packMode", p.packMode.name)
                     put("stickers", sArr)
                     put("createdAt", p.createdAt)
                 }
             )
         }
+        val payload = arr.toString(2)
         val tmp = File(packsRoot, "packs.json.tmp")
-        tmp.writeText(arr.toString(2), Charsets.UTF_8)
-        tmp.renameTo(indexFile)
+        tmp.writeText(payload, Charsets.UTF_8)
+        if (!tmp.renameTo(indexFile)) {
+            indexFile.writeText(payload, Charsets.UTF_8)
+            tmp.delete()
+        }
     }
 
     @Synchronized
-    fun createPack(name: String, publisher: String, isAnimatedPack: Boolean): StickerPack {
+    fun createPack(
+        name: String,
+        publisher: String,
+        packMode: PackMode,
+        isAnimatedPack: Boolean
+    ): StickerPack {
         val id = "stix_" + UUID.randomUUID().toString().replace("-", "").take(12)
         val dir = getPackDir(id)
         val trayFile = File(dir, "tray.png")
@@ -135,6 +148,7 @@ class StickerRepository(private val context: Context) {
             trayImageFile = "tray.png",
             imageDataVersion = 1,
             isAnimatedPack = isAnimatedPack,
+            packMode = packMode,
             stickers = emptyList(),
             createdAt = System.currentTimeMillis()
         )
@@ -193,13 +207,27 @@ class StickerRepository(private val context: Context) {
     fun removeStickerFromPack(packId: String, stickerId: String): List<StickerPack> {
         val updated = loadPacks().map { p ->
             if (p.identifier == packId) {
-                val target = p.stickers.find { it.id == stickerId }
+                val targetIndex = p.stickers.indexOfFirst { it.id == stickerId }
+                val target = if (targetIndex >= 0) p.stickers[targetIndex] else null
                 if (target != null) {
                     getAssetFile(packId, target.imageFileName).delete()
                     target.soundFileName?.let { getAssetFile(packId, it).delete() }
                 }
+                val remaining = p.stickers.filterNot { it.id == stickerId }
+                // Refresh tray icon if first sticker was deleted
+                if (targetIndex == 0) {
+                    val trayFile = File(getPackDir(packId), p.trayImageFile)
+                    val nextFirst = remaining.firstOrNull()
+                    val nextBmp = nextFirst?.let { loadBitmapForFile(packId, it.imageFileName) }
+                    if (nextBmp != null) {
+                        writeTrayIconFromBitmap(trayFile, nextBmp)
+                        nextBmp.recycle()
+                    } else {
+                        generateDefaultTrayIcon(trayFile)
+                    }
+                }
                 p.copy(
-                    stickers = p.stickers.filterNot { it.id == stickerId },
+                    stickers = remaining,
                     imageDataVersion = p.imageDataVersion + 1
                 )
             } else p
@@ -284,7 +312,6 @@ class StickerRepository(private val context: Context) {
             addRoundRect(RectF(8f, 8f, 88f, 88f), 20f, 20f, Path.Direction.CW)
         }
         c.drawPath(path, bgPaint)
-        // Peeled bottom-right corner hint
         val fold = Path().apply {
             moveTo(62f, 88f)
             lineTo(88f, 62f)
@@ -293,7 +320,6 @@ class StickerRepository(private val context: Context) {
             close()
         }
         c.drawPath(fold, foldPaint)
-        // 3 waveform bars
         c.drawRoundRect(RectF(29f, 36f, 37f, 60f), 4f, 4f, barPaint)
         c.drawRoundRect(RectF(44f, 26f, 52f, 70f), 4f, 4f, barPaint)
         c.drawRoundRect(RectF(59f, 36f, 67f, 60f), 4f, 4f, barPaint)
