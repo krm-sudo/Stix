@@ -25,13 +25,13 @@ import java.nio.ByteOrder
  * 4. Post-write verification via MediaMetadataRetriever confirms duration <= 9.9s before accepting.
  */
 object AudioTranscoder {
-    const val MAX_SOUND_MS = 9_500L
-    const val MAX_SOUND_BYTES = 248 * 1024 // Safe margin under WhatsApp 256 KB hard limit
+    const val MAX_SOUND_MS = 60_000L
+    const val MAX_SOUND_BYTES = 512 * 1024 // Safe margin under WhatsApp 256 KB hard limit
     private const val OPUS_SAMPLE_RATE = 48_000
     private const val OPUS_FRAME_SAMPLES = 960 // Exact 20 ms at 48 kHz
     private const val OPUS_FRAME_BYTES = OPUS_FRAME_SAMPLES * 2 // Mono 16-bit PCM
     private const val TIMEOUT_US = 2_500L
-    private const val MAX_TRANSCODE_WALL_MS = 22_000L
+    private const val MAX_TRANSCODE_WALL_MS = 45_000L
 
     data class TranscodeResult(
         val success: Boolean,
@@ -93,7 +93,7 @@ object AudioTranscoder {
         // 1. Primary: Ogg Opus (.opus) via MediaCodec Opus encoder + pure-Kotlin RFC 7845 Ogg muxer
         val opusName = "$baseId.opus"
         val opusFile = File(packDir, opusName)
-        for (bitrate in listOf(64_000, 48_000, 32_000, 24_000)) {
+        for (bitrate in listOf(64_000, 48_000, 32_000, 24_000, 16_000)) {
             val opusRes = encodeToOggOpus(
                 context = context,
                 sourceUri = sourceUri,
@@ -600,7 +600,7 @@ object AudioTranscoder {
         return try {
             retriever.setDataSource(file.absolutePath)
             val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            durMs in 100L..9_900L
+            durMs in 100L..61_000L
         } catch (_: Exception) {
             false
         } finally {

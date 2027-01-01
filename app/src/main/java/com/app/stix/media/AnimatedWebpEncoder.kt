@@ -16,17 +16,19 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * High-quality single-pass Pure-Kotlin Animated WebP (RIFF VP8X + ANIM + ANMF) encoder.
- * - Uses OPTION_CLOSEST exact frame decoding at 10-15 FPS (zero keyframe stutter).
- * - Decodes at 640px and bilinear-downscales to 512px for crisp text and edges.
- * - Binary-searches the highest WebP quality (q=12..84) that fits under 488 KB at full FPS
- *   so every KB of WhatsApp's 500 KB budget goes into visual sharpness.
- * - Aligned 1:1 with AudioTranscoder.MAX_SOUND_MS (9.5s).
+ * Pure-Kotlin Animated WebP (RIFF VP8X + ANIM + ANMF) encoder supporting up to 60s video clips.
+ * - Uses duration-adaptive FPS presets matching getSyncedPresets():
+ *     <= 7s   : 18 -> 15 -> 13 -> 11 fps
+ *     8-18s   : 14 -> 12 -> 11 -> 9 -> 8 fps
+ *     19-35s  : 12 -> 10 -> 9 -> 8 -> 7 fps
+ *     > 35s   : 10 -> 9 -> 8 -> 7 -> 6 fps (up to 60s)
+ * - Streams frames with immediate Bitmap recycling so 60s clips never OOM.
+ * - Fits cleanly within MAX_ANIM_BYTES (920 KB) with automatic FPS + quality fallback.
  */
 object AnimatedWebpEncoder {
-    private const val MAX_ANIM_BYTES = 488 * 1024 // Safe margin under WhatsApp 500 KB hard limit
+    private const val MAX_ANIM_BYTES = 920 * 1024
     private const val DECODE_SUPERSAMPLE_PX = 640
-    const val MAX_VIDEO_MS = 9_500L // Aligned 1:1 with AudioTranscoder.MAX_SOUND_MS (WhatsApp max 10s)
+    const val MAX_VIDEO_MS = 60_000L
 
     data class EncodeResult(
         val success: Boolean,
@@ -34,6 +36,13 @@ object AnimatedWebpEncoder {
         val sizeBytes: Int,
         val error: String? = null
     )
+
+    fun getSyncedPresets(seconds: Double): List<Int> = when {
+        seconds <= 7.0 -> listOf(18, 15, 13, 11)
+        seconds <= 18.0 -> listOf(14, 12, 11, 9, 8)
+        seconds <= 35.0 -> listOf(12, 10, 9, 8, 7)
+        else -> listOf(10, 9, 8, 7, 6)
+    }
 
     fun encodeVideoToAnimatedWebp(
         context: Context,
@@ -47,116 +56,175 @@ object AnimatedWebpEncoder {
         overlays: List<TextOverlay>,
         repository: StickerRepository,
         outFile: File,
+        cropScale: Float = 1f,
+        cropOffsetX: Float = 0f,
+        cropOffsetY: Float = 0f,
         onProgress: (Float, String) -> Unit = { _, _ -> }
     ): EncodeResult {
         val retriever = MediaMetadataRetriever()
-        val renderedFrames = ArrayList<Bitmap>()
         var previewFrame: Bitmap? = null
 
         return try {
-            onProgress(0.04f, "Membaca info video...")
+            onProgress(0.03f, "Membaca info video...")
             retriever.setDataSource(context, videoUri)
             val totalDurMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull() ?: 3000L
             val safeStart = startMs.coerceIn(0L, (totalDurMs - 300L).coerceAtLeast(0L))
             val safeEnd = endMs.coerceIn(safeStart + 300L, minOf(totalDurMs, safeStart + MAX_VIDEO_MS))
             val clipDurMs = (safeEnd - safeStart).coerceAtLeast(400L)
+            val clipSeconds = clipDurMs / 1000.0
+            val fpsPresets = getSyncedPresets(clipSeconds)
+            val hasTransparency = !(ratio == CropRatio.SQUARE && shape == CropShape.RECT && cropScale >= 0.99f && cropOffsetX == 0f && cropOffsetY == 0f)
 
-            // Smooth 10-15 FPS target based on clip length (capped at 88 frames for fast export)
-            val targetFps = when {
-                clipDurMs <= 3_500L -> 15
-                clipDurMs <= 6_000L -> 12
-                else -> 10
-            }
-            val targetFrames = ((clipDurMs * targetFps) / 1000L).toInt().coerceIn(12, 88)
-            val hasTransparency = !(ratio == CropRatio.SQUARE && shape == CropShape.RECT)
-
-            for (i in 0 until targetFrames) {
-                val timeUs = (safeStart + (clipDurMs * i) / targetFrames.coerceAtLeast(1)) * 1000L
-                val raw = extractExactFrame(retriever, timeUs) ?: continue
-                val rendered = StickerRenderer.renderFrame(
-                    context = context,
-                    source = raw,
-                    ratio = ratio,
-                    shape = shape,
-                    cornerRadiusPx = cornerRadiusPx,
-                    freehandPoints = freehandPoints,
-                    overlays = overlays,
-                    repository = repository
-                )
-                raw.recycle()
-                rendered.setHasAlpha(hasTransparency)
-                if (previewFrame == null) {
-                    previewFrame = rendered.copy(Bitmap.Config.ARGB_8888, false)
-                }
-                renderedFrames.add(rendered)
-                val p = 0.06f + 0.56f * ((i + 1).toFloat() / targetFrames.toFloat())
-                onProgress(p, "Membaca frame ${i + 1}/$targetFrames")
-            }
-
-            if (renderedFrames.isEmpty()) {
-                return EncodeResult(false, previewFrame, 0, "Gagal membaca frame video")
-            }
-
-            onProgress(0.66f, "Mengoptimalkan kualitas WebP...")
-
-            // Try frame retention tiers: 100% frames -> 75% frames -> 50% frames -> 33% frames
-            val retentionPlans = listOf(1.0f, 0.75f, 0.50f, 0.34f)
             var bestOverall: ByteArray? = null
 
-            for ((planIdx, keepRatio) in retentionPlans.withIndex()) {
-                val selectedFrames = selectUniformFrames(renderedFrames, keepRatio)
-                if (selectedFrames.isEmpty()) continue
-                val frameDurMs = (clipDurMs / selectedFrames.size.coerceAtLeast(1)).toInt().coerceIn(40, 2000)
+            // Streaming pass per FPS preset (recycles every Bitmap immediately -> zero OOM even at 60s)
+            for ((presetIdx, fps) in fpsPresets.withIndex()) {
+                val targetFrames = ((clipDurMs * fps) / 1000L).toInt().coerceIn(8, 360)
+                val frameDurMs = (clipDurMs / targetFrames.coerceAtLeast(1)).toInt().coerceIn(33, 2000)
 
-                // Binary search highest WebP quality in [14..84] that fits under MAX_ANIM_BYTES
-                var lo = 14
-                var hi = 84
-                var bestForPlan: ByteArray? = null
-
-                // Quick ceiling check at hi first (fast path for short clips)
-                val topBytes = encodeFrameSet(selectedFrames, hi, frameDurMs)
-                if (topBytes != null && topBytes.size <= MAX_ANIM_BYTES) {
-                    bestOverall = topBytes
-                    break
+                // Estimate smart starting quality from per-frame byte budget
+                val bytesPerFrameBudget = MAX_ANIM_BYTES / targetFrames.coerceAtLeast(1)
+                val baseQuality = when {
+                    bytesPerFrameBudget >= 14_000 -> 78
+                    bytesPerFrameBudget >= 9_000 -> 66
+                    bytesPerFrameBudget >= 6_000 -> 54
+                    bytesPerFrameBudget >= 4_000 -> 42
+                    bytesPerFrameBudget >= 2_800 -> 30
+                    bytesPerFrameBudget >= 2_000 -> 22
+                    else -> 14
                 }
+                val qualitySteps = listOf(baseQuality, (baseQuality - 16).coerceAtLeast(10)).distinct()
 
-                // Quick floor check at lo: if even q=14 exceeds budget, move to next retention plan
-                val floorBytes = encodeFrameSet(selectedFrames, lo, frameDurMs)
-                if (floorBytes != null && floorBytes.size <= MAX_ANIM_BYTES) {
-                    bestForPlan = floorBytes
-                    var iter = 0
-                    while (lo <= hi && iter < 5) {
-                        val mid = (lo + hi) / 2
-                        val candidate = encodeFrameSet(selectedFrames, mid, frameDurMs)
-                        iter++
-                        val prog = 0.68f + 0.28f * ((planIdx * 5 + iter).toFloat() / 12f).coerceIn(0f, 1f)
-                        if (candidate != null && candidate.size <= MAX_ANIM_BYTES) {
-                            bestForPlan = candidate
-                            onProgress(prog, "Kualitas q=$mid (${candidate.size / 1024} KB)...")
-                            lo = mid + 1
-                        } else {
-                            if (candidate != null) {
-                                onProgress(prog, "Menyesuaikan ukuran (${candidate.size / 1024} KB)...")
-                            }
-                            hi = mid - 1
+                for (q in qualitySteps) {
+                    val payloads = ArrayList<ByteArray>(targetFrames)
+                    var anyAlpha = false
+                    var runningSize = 64
+
+                    for (i in 0 until targetFrames) {
+                        val timeUs = (safeStart + (clipDurMs * i) / targetFrames.coerceAtLeast(1)) * 1000L
+                        val raw = extractExactFrame(retriever, timeUs) ?: continue
+                        val rendered = StickerRenderer.renderFrame(
+                            context = context,
+                            source = raw,
+                            ratio = ratio,
+                            shape = shape,
+                            cornerRadiusPx = cornerRadiusPx,
+                            freehandPoints = freehandPoints,
+                            overlays = overlays,
+                            repository = repository,
+                            cropScale = cropScale,
+                            cropOffsetX = cropOffsetX,
+                            cropOffsetY = cropOffsetY
+                        )
+                        raw.recycle()
+                        rendered.setHasAlpha(hasTransparency)
+                        if (previewFrame == null) {
+                            previewFrame = rendered.copy(Bitmap.Config.ARGB_8888, false)
+                        }
+
+                        val singleWebp = StickerRenderer.compressWebpBytes(rendered, q)
+                        rendered.recycle()
+
+                        val (payload, hasAlpha) = extractFramePayload(singleWebp)
+                        if (payload.isNotEmpty()) {
+                            payloads.add(payload)
+                            if (hasAlpha) anyAlpha = true
+                            runningSize += 24 + payload.size
+                        }
+
+                        val stepFrac = (i + 1).toFloat() / targetFrames.toFloat()
+                        val overallProg = (0.06f + 0.88f * ((presetIdx + stepFrac) / fpsPresets.size.toFloat())).coerceIn(0.06f, 0.95f)
+                        onProgress(overallProg, "${fps}fps q=$q • frame ${i + 1}/$targetFrames")
+
+                        // Early-abort this pass if already way over budget (except on the final fallback preset)
+                        val isLastAttempt = presetIdx == fpsPresets.lastIndex && q == qualitySteps.last()
+                        if (!isLastAttempt && runningSize > MAX_ANIM_BYTES + 48 * 1024) {
+                            break
                         }
                     }
-                    bestOverall = bestForPlan
+
+                    if (payloads.size == targetFrames || (presetIdx == fpsPresets.lastIndex && payloads.isNotEmpty())) {
+                        val muxed = muxAnimatedWebp(
+                            width = StickerRenderer.STICKER_SIZE,
+                            height = StickerRenderer.STICKER_SIZE,
+                            frameDurationMs = frameDurMs,
+                            framePayloads = payloads,
+                            hasAlpha = anyAlpha
+                        )
+                        if (bestOverall == null || muxed.size < bestOverall.size) {
+                            bestOverall = muxed
+                        }
+                        if (muxed.size <= MAX_ANIM_BYTES) {
+                            bestOverall = muxed
+                            break
+                        }
+                    }
+                }
+
+                if (bestOverall != null && bestOverall.size <= MAX_ANIM_BYTES) {
                     break
-                } else if (floorBytes != null && (bestOverall == null || floorBytes.size < bestOverall.size)) {
-                    bestOverall = floorBytes
+                }
+            }
+
+            // Emergency low-FPS fallback if a very complex 60s video still exceeded 920 KB at 6fps
+            if (bestOverall == null || bestOverall.size > MAX_ANIM_BYTES) {
+                val emergencyFrames = ((clipDurMs * 4L) / 1000L).toInt().coerceIn(8, 220)
+                val frameDurMs = (clipDurMs / emergencyFrames.coerceAtLeast(1)).toInt().coerceIn(50, 2000)
+                val payloads = ArrayList<ByteArray>(emergencyFrames)
+                var anyAlpha = false
+                for (i in 0 until emergencyFrames) {
+                    val timeUs = (safeStart + (clipDurMs * i) / emergencyFrames.coerceAtLeast(1)) * 1000L
+                    val raw = extractExactFrame(retriever, timeUs) ?: continue
+                    val rendered = StickerRenderer.renderFrame(
+                        context = context,
+                        source = raw,
+                        ratio = ratio,
+                        shape = shape,
+                        cornerRadiusPx = cornerRadiusPx,
+                        freehandPoints = freehandPoints,
+                        overlays = overlays,
+                        repository = repository,
+                        cropScale = cropScale,
+                        cropOffsetX = cropOffsetX,
+                        cropOffsetY = cropOffsetY
+                    )
+                    raw.recycle()
+                    rendered.setHasAlpha(hasTransparency)
+                    if (previewFrame == null) {
+                        previewFrame = rendered.copy(Bitmap.Config.ARGB_8888, false)
+                    }
+                    val singleWebp = StickerRenderer.compressWebpBytes(rendered, 10)
+                    rendered.recycle()
+                    val (payload, hasAlpha) = extractFramePayload(singleWebp)
+                    if (payload.isNotEmpty()) {
+                        payloads.add(payload)
+                        if (hasAlpha) anyAlpha = true
+                    }
+                    onProgress(0.95f, "Kompresi ekstra ${i + 1}/$emergencyFrames")
+                }
+                if (payloads.isNotEmpty()) {
+                    val muxed = muxAnimatedWebp(
+                        width = StickerRenderer.STICKER_SIZE,
+                        height = StickerRenderer.STICKER_SIZE,
+                        frameDurationMs = frameDurMs,
+                        framePayloads = payloads,
+                        hasAlpha = anyAlpha
+                    )
+                    if (bestOverall == null || muxed.size < bestOverall.size) {
+                        bestOverall = muxed
+                    }
                 }
             }
 
             val finalBytes = bestOverall
                 ?: return EncodeResult(false, previewFrame, 0, "Gagal menyusun animasi WebP")
-            if (finalBytes.size > 500 * 1024) {
+            if (finalBytes.size > MAX_ANIM_BYTES) {
                 return EncodeResult(
                     false,
                     previewFrame,
                     finalBytes.size,
-                    "Ukuran animasi (${finalBytes.size / 1024} KB) melebihi batas 500 KB WhatsApp"
+                    "Ukuran animasi (${finalBytes.size / 1024} KB) melebihi batas 920 KB, coba potong durasi sedikit"
                 )
             }
 
@@ -166,49 +234,11 @@ object AnimatedWebpEncoder {
         } catch (e: Exception) {
             EncodeResult(false, previewFrame, 0, e.message ?: "Gagal memproses video")
         } finally {
-            renderedFrames.forEach { bmp ->
-                try {
-                    if (!bmp.isRecycled) bmp.recycle()
-                } catch (_: Exception) {
-                }
-            }
             try {
                 retriever.release()
             } catch (_: Exception) {
             }
         }
-    }
-
-    private fun selectUniformFrames(frames: List<Bitmap>, keepRatio: Float): List<Bitmap> {
-        if (keepRatio >= 0.99f || frames.size <= 4) return frames
-        val targetCount = (frames.size * keepRatio).toInt().coerceIn(4, frames.size)
-        val out = ArrayList<Bitmap>(targetCount)
-        for (i in 0 until targetCount) {
-            val srcIdx = ((i.toLong() * frames.size) / targetCount).toInt().coerceIn(0, frames.lastIndex)
-            out.add(frames[srcIdx])
-        }
-        return out
-    }
-
-    private fun encodeFrameSet(frames: List<Bitmap>, quality: Int, frameDurationMs: Int): ByteArray? {
-        val payloads = ArrayList<ByteArray>(frames.size)
-        var anyAlpha = false
-        for (bmp in frames) {
-            val webp = StickerRenderer.compressWebpBytes(bmp, quality)
-            val (payload, hasAlpha) = extractFramePayload(webp)
-            if (payload.isNotEmpty()) {
-                payloads.add(payload)
-                if (hasAlpha) anyAlpha = true
-            }
-        }
-        if (payloads.isEmpty()) return null
-        return muxAnimatedWebp(
-            width = StickerRenderer.STICKER_SIZE,
-            height = StickerRenderer.STICKER_SIZE,
-            frameDurationMs = frameDurationMs,
-            framePayloads = payloads,
-            hasAlpha = anyAlpha
-        )
     }
 
     fun encodeStaticBitmapAsAnimatedWebp(rendered: Bitmap, outFile: File): EncodeResult {
@@ -239,10 +269,6 @@ object AnimatedWebpEncoder {
         }
     }
 
-    /**
-     * Decodes exact timestamp frames via OPTION_CLOSEST at 640px supersampling so bilinear
-     * downscaling to 512px keeps text and edges sharp with zero keyframe stutter.
-     */
     private fun extractExactFrame(retriever: MediaMetadataRetriever, timeUs: Long): Bitmap? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             retriever.getScaledFrameAtTime(

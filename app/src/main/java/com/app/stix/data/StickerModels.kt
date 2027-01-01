@@ -65,7 +65,7 @@ enum class CropShape(val label: String) {
 data class TextOverlay(
     val id: String,
     val text: String,
-    val fontId: String = "sans_bold",
+    val fontId: String = "meme_anton",
     val textColor: Int = 0xFFFFFFFF.toInt(),
     val strokeColor: Int = 0xFF0E1012.toInt(),
     val normX: Float = 0.5f,

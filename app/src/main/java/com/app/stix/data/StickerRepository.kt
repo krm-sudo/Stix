@@ -246,9 +246,12 @@ class StickerRepository(private val context: Context) {
 
     fun loadCustomFonts(): List<CustomFontItem> {
         val builtIns = listOf(
-            CustomFontItem("sans_bold", "Sans Bold", null),
-            CustomFontItem("serif_bold", "Serif Bold", null),
-            CustomFontItem("mono_bold", "Mono Bold", null)
+            CustomFontItem("meme_anton", "Impact Meme", null),
+            CustomFontItem("meme_bangers", "Bangers", null),
+            CustomFontItem("meme_titan", "Titan", null),
+            CustomFontItem("meme_luckiest", "Luckiest", null),
+            CustomFontItem("meme_marker", "Marker", null),
+            CustomFontItem("meme_comic", "Comic", null)
         )
         val imported = fontsRoot.listFiles()
             ?.filter { it.isFile && (it.name.endsWith(".ttf", true) || it.name.endsWith(".otf", true)) }

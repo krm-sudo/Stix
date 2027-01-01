@@ -9,12 +9,13 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
-import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
+import androidx.core.content.res.ResourcesCompat
 import androidx.exifinterface.media.ExifInterface
+import com.app.stix.R
 import com.app.stix.data.CropRatio
 import com.app.stix.data.CropShape
 import com.app.stix.data.StickerRepository
@@ -101,46 +102,57 @@ object StickerRenderer {
         cornerRadiusPx: Float,
         freehandPoints: List<Pair<Float, Float>>,
         overlays: List<TextOverlay>,
-        repository: StickerRepository
+        repository: StickerRepository,
+        cropScale: Float = 1f,
+        cropOffsetX: Float = 0f,
+        cropOffsetY: Float = 0f
     ): Bitmap {
         val output = Bitmap.createBitmap(STICKER_SIZE, STICKER_SIZE, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
 
-        val srcW = source.width.coerceAtLeast(1)
-        val srcH = source.height.coerceAtLeast(1)
-        val srcRect: Rect
-        val dstRect: RectF
+        val srcW = source.width.coerceAtLeast(1).toFloat()
+        val srcH = source.height.coerceAtLeast(1).toFloat()
+        val canvasF = STICKER_SIZE.toFloat()
 
+        val baseScale: Float
+        val clipRect: RectF
         if (ratio == CropRatio.SQUARE) {
-            val side = min(srcW, srcH)
-            val left = (srcW - side) / 2
-            val top = (srcH - side) / 2
-            srcRect = Rect(left, top, left + side, top + side)
-            dstRect = RectF(0f, 0f, STICKER_SIZE.toFloat(), STICKER_SIZE.toFloat())
+            baseScale = max(canvasF / srcW, canvasF / srcH)
+            clipRect = RectF(0f, 0f, canvasF, canvasF)
         } else {
-            srcRect = Rect(0, 0, srcW, srcH)
-            val scale = min(STICKER_SIZE.toFloat() / srcW, STICKER_SIZE.toFloat() / srcH)
-            val outW = srcW * scale
-            val outH = srcH * scale
-            val dx = (STICKER_SIZE - outW) / 2f
-            val dy = (STICKER_SIZE - outH) / 2f
-            dstRect = RectF(dx, dy, dx + outW, dy + outH)
+            baseScale = min(canvasF / srcW, canvasF / srcH)
+            val outW = srcW * baseScale
+            val outH = srcH * baseScale
+            val dx = (canvasF - outW) / 2f
+            val dy = (canvasF - outH) / 2f
+            clipRect = RectF(dx, dy, dx + outW, dy + outH)
         }
 
-        val layerId = canvas.saveLayer(0f, 0f, STICKER_SIZE.toFloat(), STICKER_SIZE.toFloat(), null)
-        val clipPath = buildClipPath(dstRect, shape, cornerRadiusPx, freehandPoints)
+        val safeZoom = cropScale.coerceIn(0.5f, 5.0f)
+        val totalScale = baseScale * safeZoom
+        val drawMatrix = Matrix().apply {
+            postTranslate(-srcW / 2f, -srcH / 2f)
+            postScale(totalScale, totalScale)
+            postTranslate(
+                canvasF / 2f + cropOffsetX * canvasF,
+                canvasF / 2f + cropOffsetY * canvasF
+            )
+        }
+
+        val layerId = canvas.saveLayer(0f, 0f, canvasF, canvasF, null)
+        val clipPath = buildClipPath(clipRect, shape, cornerRadiusPx, freehandPoints)
         val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
         canvas.drawPath(clipPath, maskPaint)
 
         val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
         }
-        canvas.drawBitmap(source, srcRect, dstRect, imgPaint)
+        canvas.drawBitmap(source, drawMatrix, imgPaint)
         canvas.restoreToCount(layerId)
 
         for (overlay in overlays) {
             if (overlay.text.isBlank()) continue
-            drawTextOverlay(canvas, overlay, repository)
+            drawTextOverlay(context, canvas, overlay, repository)
         }
 
         return output
@@ -182,8 +194,8 @@ object StickerRenderer {
         return path
     }
 
-    private fun drawTextOverlay(canvas: Canvas, overlay: TextOverlay, repository: StickerRepository) {
-        val tf = resolveTypeface(overlay.fontId, repository)
+    private fun drawTextOverlay(context: Context, canvas: Canvas, overlay: TextOverlay, repository: StickerRepository) {
+        val tf = resolveTypeface(context, overlay.fontId, repository)
         val baseSize = 54f * overlay.scale.coerceIn(0.35f, 3.2f)
 
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -220,9 +232,16 @@ object StickerRenderer {
         canvas.restore()
     }
 
-    fun resolveTypeface(fontId: String, repository: StickerRepository): Typeface {
+    fun resolveTypeface(context: Context, fontId: String, repository: StickerRepository): Typeface {
         return typefaceCache.getOrPut(fontId) {
+            val fallback = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             when {
+                fontId == "meme_anton" -> runCatching { ResourcesCompat.getFont(context, R.font.meme_anton) }.getOrNull() ?: fallback
+                fontId == "meme_bangers" -> runCatching { ResourcesCompat.getFont(context, R.font.meme_bangers) }.getOrNull() ?: fallback
+                fontId == "meme_titan" -> runCatching { ResourcesCompat.getFont(context, R.font.meme_titan) }.getOrNull() ?: fallback
+                fontId == "meme_luckiest" -> runCatching { ResourcesCompat.getFont(context, R.font.meme_luckiest) }.getOrNull() ?: fallback
+                fontId == "meme_marker" -> runCatching { ResourcesCompat.getFont(context, R.font.meme_marker) }.getOrNull() ?: fallback
+                fontId == "meme_comic" -> runCatching { ResourcesCompat.getFont(context, R.font.meme_comic) }.getOrNull() ?: fallback
                 fontId == "serif_bold" -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
                 fontId == "mono_bold" -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
                 fontId.startsWith("file:") -> {
@@ -232,13 +251,13 @@ object StickerRenderer {
                         try {
                             Typeface.createFromFile(f)
                         } catch (_: Exception) {
-                            Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                            fallback
                         }
                     } else {
-                        Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                        fallback
                     }
                 }
-                else -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                else -> runCatching { ResourcesCompat.getFont(context, R.font.meme_anton) }.getOrNull() ?: fallback
             }
         }
     }

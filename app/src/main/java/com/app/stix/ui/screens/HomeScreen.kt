@@ -621,14 +621,14 @@ private fun CreatePackBottomSheet(
                 )
                 PackModeOptionCard(
                     title = "Stiker Statis",
-                    subtitle = "Foto tajam 512×512 • bisa tambah teks & audio Opus opsional",
+                    subtitle = "Foto tajam 512×512 • tanpa suara, atau tambah audio di tab Audio",
                     icon = StixIcons.PhotoFrame,
                     selected = !isAnimated,
                     onClick = { isAnimated = false }
                 )
                 PackModeOptionCard(
-                    title = "Stiker Animasi",
-                    subtitle = "Video / GIF bergerak mulus • suara video atau audio custom ikut",
+                    title = "Stiker Video / Animasi",
+                    subtitle = "Video / GIF hingga 60 dtk • bisa tanpa suara (bisu) atau dengan suara",
                     icon = StixIcons.MotionPlay,
                     selected = isAnimated,
                     onClick = { isAnimated = true }

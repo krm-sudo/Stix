@@ -130,8 +130,8 @@ private enum class EditorTab(
     AUDIO("Audio", StixIcons.SoundWave)
 }
 
-// WhatsApp official hard limit for both animated stickers & sticker sounds is 10.0s (safe window 9.8s)
-private const val MAX_WA_WINDOW_SECONDS = 9.8f
+// Max synced clip & audio window up to 60 seconds (adaptive 6-18 FPS presets)
+private const val MAX_WA_WINDOW_SECONDS = 60f
 
 private val TEXT_SWATCHES = listOf(
     0xFFFFFFFF.toInt(),
@@ -185,6 +185,9 @@ fun StickerEditorScreen(
     var shape by remember { mutableStateOf(CropShape.RECT) }
     var cornerRadius by remember { mutableFloatStateOf(64f) }
     var freehandPoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
+    var cropScale by remember { mutableFloatStateOf(1f) }
+    var cropOffsetX by remember { mutableFloatStateOf(0f) }
+    var cropOffsetY by remember { mutableFloatStateOf(0f) }
 
     var fonts by remember { mutableStateOf(repository.loadCustomFonts()) }
     var overlays by remember { mutableStateOf<List<TextOverlay>>(emptyList()) }
@@ -235,11 +238,11 @@ fun StickerEditorScreen(
         }
     }
 
-    // Recording auto-stops safely at 9s (under WhatsApp 10s hard validator limit)
+    // Recording supports up to 60s
     LaunchedEffect(isRecording) {
         if (isRecording) {
             recordSeconds = 0
-            while (isRecording && recordSeconds < 9) {
+            while (isRecording && recordSeconds < 60) {
                 delay(1000)
                 recordSeconds++
             }
@@ -266,7 +269,10 @@ fun StickerEditorScreen(
         ratio,
         shape,
         cornerRadius,
-        freehandPoints
+        freehandPoints,
+        cropScale,
+        cropOffsetX,
+        cropOffsetY
     ) {
         sourceBitmap?.let { src ->
             StickerRenderer.renderFrame(
@@ -277,7 +283,10 @@ fun StickerEditorScreen(
                 cornerRadiusPx = cornerRadius,
                 freehandPoints = freehandPoints,
                 overlays = emptyList(),
-                repository = repository
+                repository = repository,
+                cropScale = cropScale,
+                cropOffsetX = cropOffsetX,
+                cropOffsetY = cropOffsetY
             )
         }
     }
@@ -293,6 +302,9 @@ fun StickerEditorScreen(
                     videoUri = null
                     videoDurationMs = 0L
                     videoHasAudio = false
+                    cropScale = 1f
+                    cropOffsetX = 0f
+                    cropOffsetY = 0f
                 } else {
                     Toast.makeText(context, "Gagal membuka gambar", Toast.LENGTH_SHORT).show()
                 }
@@ -334,6 +346,9 @@ fun StickerEditorScreen(
                     videoUri = uri
                     videoDurationMs = dur
                     videoHasAudio = hasAud
+                    cropScale = 1f
+                    cropOffsetX = 0f
+                    cropOffsetY = 0f
                     val initialRange = clampWaWindow(0f, durSec, durSec)
                     videoRange = initialRange
 
@@ -470,6 +485,9 @@ fun StickerEditorScreen(
                         overlays = overlays,
                         repository = repository,
                         outFile = webpFile,
+                        cropScale = cropScale,
+                        cropOffsetX = cropOffsetX,
+                        cropOffsetY = cropOffsetY,
                         onProgress = { p, stage ->
                             saveProgress = if (audioUri != null) p * 0.76f else p
                             saveStage = stage
@@ -491,7 +509,10 @@ fun StickerEditorScreen(
                         cornerRadiusPx = cornerRadius,
                         freehandPoints = freehandPoints,
                         overlays = overlays,
-                        repository = repository
+                        repository = repository,
+                        cropScale = cropScale,
+                        cropOffsetX = cropOffsetX,
+                        cropOffsetY = cropOffsetY
                     )
                     if (pack.isAnimatedPack) {
                         saveProgress = 0.60f
@@ -637,8 +658,26 @@ fun StickerEditorScreen(
                                 EditorTab.MEDIA -> MediaToolPanel(
                                     isAnimatedPack = pack.isAnimatedPack,
                                     hasVideo = videoUri != null,
+                                    videoHasAudio = videoHasAudio && videoUri != null,
+                                    includeVideoAudio = audioUri != null && audioUri == videoUri,
                                     videoDurationSec = (videoDurationMs / 1000f).coerceAtLeast(0.5f),
                                     videoRange = videoRange,
+                                    onToggleVideoAudio = {
+                                        val vUri = videoUri ?: return@MediaToolPanel
+                                        if (audioUri == vUri) {
+                                            try { if (previewPlayer.isPlaying) previewPlayer.stop() } catch (_: Exception) {}
+                                            isPlayingAudio = false
+                                            audioUri = null
+                                            audioLabel = null
+                                            audioDurationMs = 0L
+                                        } else {
+                                            val durSec = (videoDurationMs / 1000f).coerceAtLeast(0.5f)
+                                            audioUri = vUri
+                                            audioLabel = "Suara dari video"
+                                            audioDurationMs = videoDurationMs
+                                            audioRange = clampWaWindow(videoRange.start, videoRange.endInclusive, durSec)
+                                        }
+                                    },
                                     onVideoRangeChange = { r ->
                                         val maxDur = (videoDurationMs / 1000f).coerceAtLeast(0.5f)
                                         val clamped = clampWaWindow(r.start, r.endInclusive, maxDur)
@@ -654,10 +693,18 @@ fun StickerEditorScreen(
                                     ratio = ratio,
                                     shape = shape,
                                     cornerRadius = cornerRadius,
+                                    cropScale = cropScale,
+                                    hasCropTransform = cropScale != 1f || cropOffsetX != 0f || cropOffsetY != 0f,
                                     hasFreehand = freehandPoints.size >= 3,
                                     onRatioChange = { ratio = it },
                                     onShapeChange = { shape = it },
                                     onCornerRadiusChange = { cornerRadius = it },
+                                    onCropScaleChange = { cropScale = it.coerceIn(0.5f, 5.0f) },
+                                    onResetCrop = {
+                                        cropScale = 1f
+                                        cropOffsetX = 0f
+                                        cropOffsetY = 0f
+                                    },
                                     onClearFreehand = { freehandPoints = emptyList() }
                                 )
                                 EditorTab.TEXT -> TextToolPanel(
@@ -834,6 +881,7 @@ fun StickerEditorScreen(
                 contentAlignment = Alignment.Center
             ) {
                 val isFreehandActive = activeTab == EditorTab.CROP && shape == CropShape.FREEHAND
+                val isCropPanZoomActive = activeTab == EditorTab.CROP && shape != CropShape.FREEHAND && sourceBitmap != null
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -841,8 +889,8 @@ fun StickerEditorScreen(
                         .clip(RoundedCornerShape(28.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                         .border(
-                            width = if (isFreehandActive) 2.dp else 0.dp,
-                            color = if (isFreehandActive) primaryColor else Color.Transparent,
+                            width = if (isFreehandActive || isCropPanZoomActive) 2.dp else 0.dp,
+                            color = if (isFreehandActive || isCropPanZoomActive) primaryColor else Color.Transparent,
                             shape = RoundedCornerShape(28.dp)
                         )
                         .onSizeChanged { canvasSize = it }
@@ -863,8 +911,8 @@ fun StickerEditorScreen(
                                 )
                             }
                         }
-                        .pointerInput(isFreehandActive, overlays, canvasSize) {
-                            if (!isFreehandActive && overlays.isNotEmpty()) {
+                        .pointerInput(isFreehandActive, isCropPanZoomActive, overlays, canvasSize) {
+                            if (!isFreehandActive && !isCropPanZoomActive && overlays.isNotEmpty()) {
                                 detectTapGestures { tapOffset ->
                                     val w = canvasSize.width.coerceAtLeast(1).toFloat()
                                     val h = canvasSize.height.coerceAtLeast(1).toFloat()
@@ -879,8 +927,16 @@ fun StickerEditorScreen(
                                 }
                             }
                         }
-                        .pointerInput(isFreehandActive, selectedOverlayId, canvasSize) {
-                            if (!isFreehandActive) {
+                        .pointerInput(isFreehandActive, isCropPanZoomActive, selectedOverlayId, canvasSize) {
+                            if (isCropPanZoomActive) {
+                                detectTransformGestures { _, pan, zoom, _ ->
+                                    val w = canvasSize.width.coerceAtLeast(1).toFloat()
+                                    val h = canvasSize.height.coerceAtLeast(1).toFloat()
+                                    cropScale = (cropScale * zoom).coerceIn(0.5f, 5.0f)
+                                    cropOffsetX = (cropOffsetX + pan.x / w).coerceIn(-2.5f, 2.5f)
+                                    cropOffsetY = (cropOffsetY + pan.y / h).coerceIn(-2.5f, 2.5f)
+                                }
+                            } else if (!isFreehandActive) {
                                 detectTransformGestures { _, pan, zoom, rotation ->
                                     val selId = selectedOverlayId ?: overlays.lastOrNull()?.id ?: return@detectTransformGestures
                                     overlays = overlays.map { ov ->
@@ -955,7 +1011,7 @@ fun StickerEditorScreen(
                             val nativeCanvas = drawContext.canvas.nativeCanvas
                             overlays.forEach { ov ->
                                 if (ov.text.isBlank()) return@forEach
-                                val tf = StickerRenderer.resolveTypeface(ov.fontId, repository)
+                                val tf = StickerRenderer.resolveTypeface(context, ov.fontId, repository)
                                 val textPx = 54f * ov.scale.coerceIn(0.35f, 3.2f) * scaleFactor
                                 val strokePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
                                     typeface = tf
@@ -1030,7 +1086,48 @@ fun StickerEditorScreen(
                         }
                     }
 
-                    if (isFreehandActive) {
+                    if (isCropPanZoomActive) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val w = size.width
+                            val h = size.height
+                            val gridColor = Color.White.copy(alpha = 0.32f)
+                            val lineStroke = 1.dp.toPx()
+                            // Rule-of-thirds crop guide lines
+                            drawLine(gridColor, Offset(w / 3f, 0f), Offset(w / 3f, h), strokeWidth = lineStroke)
+                            drawLine(gridColor, Offset(w * 2f / 3f, 0f), Offset(w * 2f / 3f, h), strokeWidth = lineStroke)
+                            drawLine(gridColor, Offset(0f, h / 3f), Offset(w, h / 3f), strokeWidth = lineStroke)
+                            drawLine(gridColor, Offset(0f, h * 2f / 3f), Offset(w, h * 2f / 3f), strokeWidth = lineStroke)
+
+                            // Crisp corner L-brackets showing exact sticker crop area
+                            val pad = 10.dp.toPx()
+                            val arm = 22.dp.toPx()
+                            val bracketW = 3.dp.toPx()
+                            val bc = primaryColor
+                            // Top-left
+                            drawLine(bc, Offset(pad, pad), Offset(pad + arm, pad), bracketW, StrokeCap.Round)
+                            drawLine(bc, Offset(pad, pad), Offset(pad, pad + arm), bracketW, StrokeCap.Round)
+                            // Top-right
+                            drawLine(bc, Offset(w - pad, pad), Offset(w - pad - arm, pad), bracketW, StrokeCap.Round)
+                            drawLine(bc, Offset(w - pad, pad), Offset(w - pad, pad + arm), bracketW, StrokeCap.Round)
+                            // Bottom-left
+                            drawLine(bc, Offset(pad, h - pad), Offset(pad + arm, h - pad), bracketW, StrokeCap.Round)
+                            drawLine(bc, Offset(pad, h - pad), Offset(pad, h - pad - arm), bracketW, StrokeCap.Round)
+                            // Bottom-right
+                            drawLine(bc, Offset(w - pad, h - pad), Offset(w - pad - arm, h - pad), bracketW, StrokeCap.Round)
+                            drawLine(bc, Offset(w - pad, h - pad), Offset(w - pad, h - pad - arm), bracketW, StrokeCap.Round)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 12.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.90f))
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                        ) {
+                            val zoomTxt = String.format(Locale.US, "Geser & cubit zoom • %.1fx", cropScale)
+                            Text(zoomTxt, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                    } else if (isFreehandActive) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
@@ -1097,7 +1194,7 @@ fun StickerEditorScreen(
                             val newOv = TextOverlay(
                                 id = UUID.randomUUID().toString().take(8),
                                 text = txt,
-                                fontId = fonts.lastOrNull()?.id ?: "sans_bold"
+                                fontId = fonts.firstOrNull()?.id ?: "meme_anton"
                             )
                             overlays = overlays + newOv
                             selectedOverlayId = newOv.id
@@ -1121,8 +1218,11 @@ fun StickerEditorScreen(
 private fun MediaToolPanel(
     isAnimatedPack: Boolean,
     hasVideo: Boolean,
+    videoHasAudio: Boolean,
+    includeVideoAudio: Boolean,
     videoDurationSec: Float,
     videoRange: ClosedFloatingPointRange<Float>,
+    onToggleVideoAudio: () -> Unit,
     onVideoRangeChange: (ClosedFloatingPointRange<Float>) -> Unit,
     onPickImage: () -> Unit,
     onPickVideo: () -> Unit
@@ -1172,6 +1272,32 @@ private fun MediaToolPanel(
             }
         }
 
+        if (hasVideo && videoHasAudio) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Suara video",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExpressiveMorphChip(
+                        label = "Tanpa suara",
+                        selected = !includeVideoAudio,
+                        onClick = { if (includeVideoAudio) onToggleVideoAudio() }
+                    )
+                    ExpressiveMorphChip(
+                        label = "Dengan suara",
+                        selected = includeVideoAudio,
+                        onClick = { if (!includeVideoAudio) onToggleVideoAudio() }
+                    )
+                }
+            }
+        }
+
         if (hasVideo && isAnimatedPack && videoDurationSec > 0.6f) {
             val safeMax = videoDurationSec.coerceAtLeast(0.6f)
             val safeVal = clampWaWindow(videoRange.start, videoRange.endInclusive, safeMax)
@@ -1181,7 +1307,7 @@ private fun MediaToolPanel(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("Potong klip WA (maks 10 dtk)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Potong klip video (maks 60 dtk)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
                     durStr,
                     style = TextStyle(fontFamily = StixMono, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary, fontFeatureSettings = "tnum")
@@ -1201,10 +1327,14 @@ private fun CropToolPanel(
     ratio: CropRatio,
     shape: CropShape,
     cornerRadius: Float,
+    cropScale: Float,
+    hasCropTransform: Boolean,
     hasFreehand: Boolean,
     onRatioChange: (CropRatio) -> Unit,
     onShapeChange: (CropShape) -> Unit,
     onCornerRadiusChange: (Float) -> Unit,
+    onCropScaleChange: (Float) -> Unit,
+    onResetCrop: () -> Unit,
     onClearFreehand: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1244,6 +1374,29 @@ private fun CropToolPanel(
                     selected = false,
                     onClick = onClearFreehand
                 )
+            }
+        }
+
+        if (shape != CropShape.FREEHAND) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Zoom", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(46.dp))
+                Slider(
+                    value = cropScale.coerceIn(0.5f, 4.0f),
+                    onValueChange = onCropScaleChange,
+                    valueRange = 0.5f..4.0f,
+                    modifier = Modifier.weight(1f)
+                )
+                if (hasCropTransform) {
+                    ExpressiveMorphChip(
+                        label = "Reset",
+                        selected = false,
+                        onClick = onResetCrop
+                    )
+                }
             }
         }
 
@@ -1512,7 +1665,7 @@ private fun AudioToolPanel(
             }
         } else {
             Text(
-                text = "Pilih bagian hingga 9.8 dtk dari file audio, rekaman mic, atau video (otomatis dikonversi ke Ogg Opus WhatsApp).",
+                text = "Pilih bagian hingga 60 dtk dari file audio, rekaman mic, atau video (otomatis dikonversi ke Ogg Opus WhatsApp).",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
