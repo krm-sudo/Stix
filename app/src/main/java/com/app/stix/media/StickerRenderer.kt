@@ -1,0 +1,200 @@
+package com.app.stix.media
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.os.Build
+import com.app.stix.data.CropRatio
+import com.app.stix.data.CropShape
+import com.app.stix.data.StickerRepository
+import com.app.stix.data.TextOverlay
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.math.min
+
+object StickerRenderer {
+    const val STICKER_SIZE = 512
+    const val MAX_STATIC_BYTES = 98 * 1024 // Safe margin under WhatsApp 100 KB limit
+
+    fun renderFrame(
+        context: Context,
+        source: Bitmap,
+        ratio: CropRatio,
+        shape: CropShape,
+        cornerRadiusPx: Float,
+        freehandPoints: List<Pair<Float, Float>>,
+        overlays: List<TextOverlay>,
+        repository: StickerRepository
+    ): Bitmap {
+        val output = Bitmap.createBitmap(STICKER_SIZE, STICKER_SIZE, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+
+        // 1. Compute source & destination rects for 1:1 or Original ratio
+        val srcW = source.width.coerceAtLeast(1)
+        val srcH = source.height.coerceAtLeast(1)
+        val srcRect: Rect
+        val dstRect: RectF
+
+        if (ratio == CropRatio.SQUARE) {
+            val side = min(srcW, srcH)
+            val left = (srcW - side) / 2
+            val top = (srcH - side) / 2
+            srcRect = Rect(left, top, left + side, top + side)
+            dstRect = RectF(0f, 0f, STICKER_SIZE.toFloat(), STICKER_SIZE.toFloat())
+        } else {
+            srcRect = Rect(0, 0, srcW, srcH)
+            val scale = min(STICKER_SIZE.toFloat() / srcW, STICKER_SIZE.toFloat() / srcH)
+            val outW = srcW * scale
+            val outH = srcH * scale
+            val dx = (STICKER_SIZE - outW) / 2f
+            val dy = (STICKER_SIZE - outH) / 2f
+            dstRect = RectF(dx, dy, dx + outW, dy + outH)
+        }
+
+        // 2. Apply shape mask onto clipped offscreen layer
+        val layerId = canvas.saveLayer(0f, 0f, STICKER_SIZE.toFloat(), STICKER_SIZE.toFloat(), null)
+        val clipPath = buildClipPath(dstRect, shape, cornerRadiusPx, freehandPoints)
+        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
+        canvas.drawPath(clipPath, maskPaint)
+
+        val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        }
+        canvas.drawBitmap(source, srcRect, dstRect, imgPaint)
+        canvas.restoreToCount(layerId)
+
+        // 3. Draw meme text overlays
+        for (overlay in overlays) {
+            if (overlay.text.isBlank()) continue
+            drawTextOverlay(canvas, overlay, repository)
+        }
+
+        return output
+    }
+
+    private fun buildClipPath(
+        dstRect: RectF,
+        shape: CropShape,
+        cornerRadiusPx: Float,
+        freehandPoints: List<Pair<Float, Float>>
+    ): Path {
+        val path = Path()
+        when (shape) {
+            CropShape.RECT -> path.addRect(dstRect, Path.Direction.CW)
+            CropShape.ROUNDED -> {
+                val r = cornerRadiusPx.coerceIn(0f, min(dstRect.width(), dstRect.height()) / 2f)
+                path.addRoundRect(dstRect, r, r, Path.Direction.CW)
+            }
+            CropShape.CIRCLE -> {
+                val cx = dstRect.centerX()
+                val cy = dstRect.centerY()
+                val rad = min(dstRect.width(), dstRect.height()) / 2f
+                path.addCircle(cx, cy, rad, Path.Direction.CW)
+            }
+            CropShape.FREEHAND -> {
+                if (freehandPoints.size >= 3) {
+                    val first = freehandPoints.first()
+                    path.moveTo(first.first * STICKER_SIZE, first.second * STICKER_SIZE)
+                    for (i in 1 until freehandPoints.size) {
+                        val pt = freehandPoints[i]
+                        path.lineTo(pt.first * STICKER_SIZE, pt.second * STICKER_SIZE)
+                    }
+                    path.close()
+                } else {
+                    path.addRect(dstRect, Path.Direction.CW)
+                }
+            }
+        }
+        return path
+    }
+
+    private fun drawTextOverlay(canvas: Canvas, overlay: TextOverlay, repository: StickerRepository) {
+        val tf = resolveTypeface(overlay.fontId, repository)
+        val baseSize = 54f * overlay.scale.coerceIn(0.35f, 3.2f)
+
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = tf
+            textSize = baseSize
+            textAlign = Paint.Align.CENTER
+            style = Paint.Style.STROKE
+            strokeWidth = (baseSize * 0.16f).coerceIn(4f, 16f)
+            strokeJoin = Paint.Join.ROUND
+            color = overlay.strokeColor
+        }
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = tf
+            textSize = baseSize
+            textAlign = Paint.Align.CENTER
+            style = Paint.Style.FILL
+            color = overlay.textColor
+        }
+
+        val cx = overlay.normX * STICKER_SIZE
+        val cy = overlay.normY * STICKER_SIZE
+        val lines = overlay.text.split("\n")
+        val lineHeight = baseSize * 1.15f
+        val startY = -((lines.size - 1) * lineHeight) / 2f - (fillPaint.descent() + fillPaint.ascent()) / 2f
+
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(overlay.rotation)
+        lines.forEachIndexed { idx, line ->
+            val y = startY + idx * lineHeight
+            canvas.drawText(line, 0f, y, strokePaint)
+            canvas.drawText(line, 0f, y, fillPaint)
+        }
+        canvas.restore()
+    }
+
+    fun resolveTypeface(fontId: String, repository: StickerRepository): Typeface {
+        return when {
+            fontId == "serif_bold" -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            fontId == "mono_bold" -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            fontId.startsWith("file:") -> {
+                val fn = fontId.removePrefix("file:")
+                val f = repository.getFontFile(fn)
+                if (f.exists()) {
+                    try {
+                        Typeface.createFromFile(f)
+                    } catch (_: Exception) {
+                        Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    }
+                } else {
+                    Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                }
+            }
+            else -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+    }
+
+    fun compressWebpBytes(bitmap: Bitmap, quality: Int): ByteArray {
+        val baos = ByteArrayOutputStream()
+        val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            @Suppress("DEPRECATION")
+            Bitmap.CompressFormat.WEBP
+        }
+        bitmap.compress(fmt, quality, baos)
+        return baos.toByteArray()
+    }
+
+    fun saveStaticStickerWebp(bitmap: Bitmap, outFile: File): Boolean {
+        var quality = 90
+        var bytes = compressWebpBytes(bitmap, quality)
+        while (bytes.size > MAX_STATIC_BYTES && quality > 25) {
+            quality -= 10
+            bytes = compressWebpBytes(bitmap, quality)
+        }
+        FileOutputStream(outFile).use { it.write(bytes) }
+        return bytes.size <= 100 * 1024
+    }
+}

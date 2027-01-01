@@ -1,0 +1,1330 @@
+package com.app.stix.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.net.Uri
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FontDownload
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RangeSlider
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.app.stix.data.CropRatio
+import com.app.stix.data.CropShape
+import com.app.stix.data.StickerPack
+import com.app.stix.data.StickerRepository
+import com.app.stix.data.TextOverlay
+import com.app.stix.media.AnimatedWebpEncoder
+import com.app.stix.media.AudioTranscoder
+import com.app.stix.media.StickerRenderer
+import com.app.stix.ui.theme.StixColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+import java.util.UUID
+
+private enum class EditorTab(val label: String, val icon: ImageVector) {
+    MEDIA("Media", Icons.Rounded.Image),
+    CROP("Crop", Icons.Rounded.Crop),
+    TEXT("Teks", Icons.Rounded.TextFields),
+    AUDIO("Audio", Icons.Rounded.GraphicEq)
+}
+
+private val TEXT_SWATCHES = listOf(
+    0xFFFFFFFF.toInt(),
+    0xFF0E1012.toInt(),
+    0xFF2EE68A.toInt(),
+    0xFFF7D154.toInt(),
+    0xFFFF6B6B.toInt(),
+    0xFF63B3FF.toInt()
+)
+
+@Composable
+fun StickerEditorScreen(
+    pack: StickerPack,
+    repository: StickerRepository,
+    onClose: () -> Unit,
+    onSaved: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var activeTab by remember { mutableStateOf(EditorTab.MEDIA) }
+    var isSaving by remember { mutableStateOf(false) }
+
+    // Visual media state
+    var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var videoUri by remember { mutableStateOf<Uri?>(null) }
+    var videoDurationMs by remember { mutableLongStateOf(0L) }
+    var videoHasAudio by remember { mutableStateOf(false) }
+    var videoRange by remember { mutableStateOf(0f..5f) }
+
+    // Crop state
+    var ratio by remember { mutableStateOf(CropRatio.SQUARE) }
+    var shape by remember { mutableStateOf(CropShape.RECT) }
+    var cornerRadius by remember { mutableFloatStateOf(64f) }
+    var freehandPoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
+
+    // Meme text & custom font state
+    var fonts by remember { mutableStateOf(repository.loadCustomFonts()) }
+    var overlays by remember { mutableStateOf<List<TextOverlay>>(emptyList()) }
+    var selectedOverlayId by remember { mutableStateOf<String?>(null) }
+    var showAddTextDialog by remember { mutableStateOf(false) }
+    var editingTextDraft by remember { mutableStateOf("") }
+
+    // Audio sticker state (native WhatsApp <= 10s .m4a)
+    var audioUri by remember { mutableStateOf<Uri?>(null) }
+    var audioLabel by remember { mutableStateOf<String?>(null) }
+    var audioDurationMs by remember { mutableLongStateOf(0L) }
+    var audioRange by remember { mutableStateOf(0f..5f) }
+    var isRecording by remember { mutableStateOf(false) }
+    var recordSeconds by remember { mutableIntStateOf(0) }
+    var isPlayingAudio by remember { mutableStateOf(false) }
+
+    val recordedFile = remember { File(context.cacheDir, "stix_rec_temp.m4a") }
+    var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    val previewPlayer = remember { MediaPlayer() }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            try { recorder?.stop() } catch (_: Exception) {}
+            try { recorder?.release() } catch (_: Exception) {}
+            try {
+                if (previewPlayer.isPlaying) previewPlayer.stop()
+                previewPlayer.release()
+            } catch (_: Exception) {}
+        }
+    }
+
+    LaunchedEffect(isRecording) {
+        if (isRecording) {
+            recordSeconds = 0
+            while (isRecording && recordSeconds < 9) {
+                delay(1000)
+                recordSeconds++
+            }
+            if (isRecording) {
+                try { recorder?.stop() } catch (_: Exception) {}
+                try { recorder?.release() } catch (_: Exception) {}
+                recorder = null
+                isRecording = false
+                if (recordedFile.exists()) {
+                    val uri = Uri.fromFile(recordedFile)
+                    val dur = AudioTranscoder.getMediaDurationMs(context, uri).coerceAtLeast(1000L)
+                    audioUri = uri
+                    audioLabel = "Rekaman suara"
+                    audioDurationMs = dur
+                    val maxS = (dur / 1000f).coerceAtMost(9.8f)
+                    audioRange = 0f..maxS
+                }
+            }
+        }
+    }
+
+    // Rendered preview bitmap (updates immediately on crop/text/source changes)
+    val previewBitmap = remember(
+        sourceBitmap,
+        ratio,
+        shape,
+        cornerRadius,
+        freehandPoints,
+        overlays
+    ) {
+        sourceBitmap?.let { src ->
+            StickerRenderer.renderFrame(
+                context = context,
+                source = src,
+                ratio = ratio,
+                shape = shape,
+                cornerRadiusPx = cornerRadius,
+                freehandPoints = freehandPoints,
+                overlays = overlays,
+                repository = repository
+            )
+        }
+    }
+
+    // Activity launchers
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val bmp = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                }
+                if (bmp != null) {
+                    sourceBitmap = bmp
+                    videoUri = null
+                    videoDurationMs = 0L
+                    videoHasAudio = false
+                } else {
+                    Toast.makeText(context, "Gagal membuka gambar", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val loaded = withContext(Dispatchers.IO) {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, uri)
+                        val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                            ?.toLongOrNull() ?: 3000L
+                        val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        val hasAud = AudioTranscoder.hasAudioTrack(context, uri)
+                        Triple(frame, dur, hasAud)
+                    } catch (_: Exception) {
+                        Triple(null, 0L, false)
+                    } finally {
+                        try { retriever.release() } catch (_: Exception) {}
+                    }
+                }
+                val (frame, dur, hasAud) = loaded
+                if (frame != null) {
+                    sourceBitmap = frame
+                    videoUri = uri
+                    videoDurationMs = dur
+                    videoHasAudio = hasAud
+                    val maxS = (dur / 1000f).coerceIn(0.5f, 9.5f)
+                    videoRange = 0f..maxS
+                    if (!pack.isAnimatedPack) {
+                        Toast.makeText(
+                            context,
+                            "Pack ini bertipe Foto — frame video akan disimpan sebagai stiker statis",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                } else {
+                    Toast.makeText(context, "Gagal membaca video", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val dur = withContext(Dispatchers.IO) { AudioTranscoder.getMediaDurationMs(context, uri) }
+                if (dur > 0L) {
+                    audioUri = uri
+                    audioLabel = "Audio kustom"
+                    audioDurationMs = dur
+                    val maxS = (dur / 1000f).coerceIn(0.5f, 9.8f)
+                    audioRange = 0f..maxS
+                } else {
+                    Toast.makeText(context, "File audio tidak terbaca", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val item = withContext(Dispatchers.IO) { repository.importFont(uri) }
+                if (item != null) {
+                    fonts = repository.loadCustomFonts()
+                    selectedOverlayId?.let { selId ->
+                        overlays = overlays.map { if (it.id == selId) it.copy(fontId = item.id) else it }
+                    }
+                    Toast.makeText(context, "Font ${item.displayName} ditambahkan", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Pilih file font .ttf atau .otf yang valid", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    fun startRecording() {
+        try {
+            if (recordedFile.exists()) recordedFile.delete()
+            val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            mr.setAudioSource(MediaRecorder.AudioSource.MIC)
+            mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            mr.setAudioSamplingRate(44100)
+            mr.setAudioEncodingBitRate(48000)
+            mr.setAudioChannels(1)
+            mr.setOutputFile(recordedFile.absolutePath)
+            mr.prepare()
+            mr.start()
+            recorder = mr
+            isRecording = true
+        } catch (_: Exception) {
+            Toast.makeText(context, "Gagal memulai rekaman suara", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun stopRecording() {
+        if (!isRecording) return
+        try { recorder?.stop() } catch (_: Exception) {}
+        try { recorder?.release() } catch (_: Exception) {}
+        recorder = null
+        isRecording = false
+        if (recordedFile.exists() && recordedFile.length() > 500) {
+            val uri = Uri.fromFile(recordedFile)
+            val dur = AudioTranscoder.getMediaDurationMs(context, uri).coerceAtLeast(1000L)
+            audioUri = uri
+            audioLabel = "Rekaman suara"
+            audioDurationMs = dur
+            val maxS = (dur / 1000f).coerceIn(0.5f, 9.8f)
+            audioRange = 0f..maxS
+        }
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startRecording()
+        else Toast.makeText(context, "Izin mikrofon dibutuhkan untuk merekam suara", Toast.LENGTH_SHORT).show()
+    }
+
+    fun saveSticker() {
+        val bmp = sourceBitmap ?: return
+        if (isSaving) return
+        isSaving = true
+        scope.launch {
+            val err = withContext(Dispatchers.IO) {
+                val baseId = "stk_" + UUID.randomUUID().toString().replace("-", "").take(10)
+                val webpName = "$baseId.webp"
+                val webpFile = repository.getAssetFile(pack.identifier, webpName)
+                var traySource: Bitmap? = null
+                val isAnimOutput = pack.isAnimatedPack && videoUri != null
+
+                if (isAnimOutput) {
+                    val res = AnimatedWebpEncoder.encodeVideoToAnimatedWebp(
+                        context = context,
+                        videoUri = videoUri!!,
+                        startMs = (videoRange.start * 1000f).toLong(),
+                        endMs = (videoRange.endInclusive * 1000f).toLong(),
+                        ratio = ratio,
+                        shape = shape,
+                        cornerRadiusPx = cornerRadius,
+                        freehandPoints = freehandPoints,
+                        overlays = overlays,
+                        repository = repository,
+                        outFile = webpFile
+                    )
+                    if (!res.success) return@withContext res.error ?: "Gagal encode stiker video"
+                    traySource = res.previewFrame
+                } else {
+                    val rendered = StickerRenderer.renderFrame(
+                        context = context,
+                        source = bmp,
+                        ratio = ratio,
+                        shape = shape,
+                        cornerRadiusPx = cornerRadius,
+                        freehandPoints = freehandPoints,
+                        overlays = overlays,
+                        repository = repository
+                    )
+                    StickerRenderer.saveStaticStickerWebp(rendered, webpFile)
+                    traySource = rendered
+                }
+
+                // Optional native WhatsApp audio (.m4a <= 10s, <= 256 KB)
+                var soundName: String? = null
+                val selAudio = audioUri
+                if (selAudio != null) {
+                    val candidateName = "$baseId.m4a"
+                    val soundFile = repository.getAssetFile(pack.identifier, candidateName)
+                    val ok = AudioTranscoder.transcodeToStickerM4a(
+                        context = context,
+                        sourceUri = selAudio,
+                        startMs = (audioRange.start * 1000f).toLong(),
+                        endMs = (audioRange.endInclusive * 1000f).toLong(),
+                        outFile = soundFile
+                    )
+                    if (ok) {
+                        soundName = candidateName
+                    } else {
+                        soundFile.delete()
+                    }
+                }
+
+                repository.addStickerToPack(
+                    packId = pack.identifier,
+                    webpFileName = webpName,
+                    soundFileName = soundName,
+                    isAnimated = isAnimOutput,
+                    traySourceBitmap = traySource
+                )
+                traySource?.recycle()
+                null
+            }
+
+            isSaving = false
+            if (err != null) {
+                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+            } else {
+                onSaved()
+            }
+        }
+    }
+
+    var canvasSize by remember { mutableStateOf(IntSize(1, 1)) }
+
+    Scaffold(
+        containerColor = StixColors.Background,
+        topBar = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onClose, enabled = !isSaving) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Tutup", tint = StixColors.TextPrimary)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Ruang edit",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = StixColors.TextPrimary
+                    )
+                    Text(
+                        text = "${pack.name} • ${pack.publisher}",
+                        fontSize = 12.sp,
+                        color = StixColors.TextSecondary,
+                        maxLines = 1
+                    )
+                }
+                Button(
+                    onClick = { saveSticker() },
+                    enabled = sourceBitmap != null && !isSaving,
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StixColors.Accent,
+                        contentColor = StixColors.OnAccent,
+                        disabledContainerColor = StixColors.SurfaceRaised,
+                        disabledContentColor = StixColors.TextMuted
+                    ),
+                    modifier = Modifier.padding(end = 8.dp)
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = StixColors.OnAccent
+                        )
+                    } else {
+                        Text("Simpan", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+        },
+        bottomBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(StixColors.Surface)
+                    .border(1.dp, StixColors.Hairline, RoundedCornerShape(0.dp))
+                    .navigationBarsPadding()
+            ) {
+                // Active tool panel
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    when (activeTab) {
+                        EditorTab.MEDIA -> MediaToolPanel(
+                            isAnimatedPack = pack.isAnimatedPack,
+                            hasVideo = videoUri != null,
+                            videoDurationSec = (videoDurationMs / 1000f).coerceAtLeast(1f),
+                            videoRange = videoRange,
+                            onVideoRangeChange = { videoRange = it },
+                            onPickImage = { imagePicker.launch("image/*") },
+                            onPickVideo = { videoPicker.launch("video/*") }
+                        )
+                        EditorTab.CROP -> CropToolPanel(
+                            ratio = ratio,
+                            shape = shape,
+                            cornerRadius = cornerRadius,
+                            hasFreehand = freehandPoints.size >= 3,
+                            onRatioChange = { ratio = it },
+                            onShapeChange = { shape = it },
+                            onCornerRadiusChange = { cornerRadius = it },
+                            onClearFreehand = { freehandPoints = emptyList() }
+                        )
+                        EditorTab.TEXT -> TextToolPanel(
+                            fonts = fonts,
+                            selectedOverlay = overlays.find { it.id == selectedOverlayId },
+                            onAddText = {
+                                editingTextDraft = ""
+                                showAddTextDialog = true
+                            },
+                            onImportFont = {
+                                fontPicker.launch(arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "application/octet-stream", "*/*"))
+                            },
+                            onSelectFont = { fontId ->
+                                selectedOverlayId?.let { id ->
+                                    overlays = overlays.map { if (it.id == id) it.copy(fontId = fontId) else it }
+                                }
+                            },
+                            onSelectTextColor = { c ->
+                                selectedOverlayId?.let { id ->
+                                    overlays = overlays.map { if (it.id == id) it.copy(textColor = c) else it }
+                                }
+                            },
+                            onSelectStrokeColor = { c ->
+                                selectedOverlayId?.let { id ->
+                                    overlays = overlays.map { if (it.id == id) it.copy(strokeColor = c) else it }
+                                }
+                            },
+                            onDeleteOverlay = {
+                                selectedOverlayId?.let { id ->
+                                    overlays = overlays.filterNot { it.id == id }
+                                    selectedOverlayId = overlays.lastOrNull()?.id
+                                }
+                            }
+                        )
+                        EditorTab.AUDIO -> AudioToolPanel(
+                            audioLabel = audioLabel,
+                            audioDurationSec = (audioDurationMs / 1000f).coerceAtLeast(0f),
+                            audioRange = audioRange,
+                            videoHasAudio = videoHasAudio && videoUri != null,
+                            isRecording = isRecording,
+                            recordSeconds = recordSeconds,
+                            isPlaying = isPlayingAudio,
+                            onPickAudio = { audioPicker.launch("audio/*") },
+                            onUseVideoAudio = {
+                                val vUri = videoUri ?: return@AudioToolPanel
+                                audioUri = vUri
+                                audioLabel = "Suara dari video"
+                                audioDurationMs = videoDurationMs
+                                val maxS = (videoDurationMs / 1000f).coerceIn(0.5f, 9.8f)
+                                audioRange = 0f..maxS
+                            },
+                            onToggleRecord = {
+                                if (isRecording) {
+                                    stopRecording()
+                                } else {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) startRecording()
+                                    else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
+                            onAudioRangeChange = { r ->
+                                val clampedEnd = r.endInclusive.coerceAtMost(r.start + 9.8f)
+                                audioRange = r.start..clampedEnd.coerceAtLeast(r.start + 0.3f)
+                            },
+                            onTogglePlay = {
+                                val u = audioUri ?: return@AudioToolPanel
+                                try {
+                                    if (isPlayingAudio && previewPlayer.isPlaying) {
+                                        previewPlayer.stop()
+                                        isPlayingAudio = false
+                                    } else {
+                                        previewPlayer.reset()
+                                        previewPlayer.setDataSource(context, u)
+                                        previewPlayer.setOnCompletionListener { isPlayingAudio = false }
+                                        previewPlayer.prepare()
+                                        previewPlayer.seekTo((audioRange.start * 1000f).toInt())
+                                        previewPlayer.start()
+                                        isPlayingAudio = true
+                                    }
+                                } catch (_: Exception) {
+                                    isPlayingAudio = false
+                                }
+                            },
+                            onClearAudio = {
+                                try { if (previewPlayer.isPlaying) previewPlayer.stop() } catch (_: Exception) {}
+                                isPlayingAudio = false
+                                audioUri = null
+                                audioLabel = null
+                                audioDurationMs = 0L
+                            }
+                        )
+                    }
+                }
+
+                // Bottom 4-tab bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, StixColors.Hairline, RoundedCornerShape(0.dp))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    EditorTab.entries.forEach { tab ->
+                        val selected = tab == activeTab
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) StixColors.AccentTint else Color.Transparent)
+                                .clickable { activeTab = tab },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = tab.label,
+                                tint = if (selected) StixColors.Accent else StixColors.TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = tab.label,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (selected) StixColors.Accent else StixColors.TextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        // Center 1:1 Studio Cutting Mat Canvas
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            val isFreehandActive = activeTab == EditorTab.CROP && shape == CropShape.FREEHAND
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(StixColors.Surface)
+                    .border(
+                        1.dp,
+                        if (isFreehandActive) StixColors.Accent else StixColors.HairlineStrong,
+                        RoundedCornerShape(16.dp)
+                    )
+                    .onSizeChanged { canvasSize = it }
+                    .pointerInput(isFreehandActive, canvasSize) {
+                        if (isFreehandActive) {
+                            detectDragGestures(
+                                onDragStart = { offset ->
+                                    val nx = (offset.x / canvasSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    val ny = (offset.y / canvasSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    freehandPoints = listOf(nx to ny)
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    val nx = (change.position.x / canvasSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    val ny = (change.position.y / canvasSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    freehandPoints = freehandPoints + (nx to ny)
+                                }
+                            )
+                        }
+                    }
+                    .pointerInput(isFreehandActive, selectedOverlayId, canvasSize) {
+                        if (!isFreehandActive) {
+                            detectTransformGestures { _, pan, zoom, rotation ->
+                                val selId = selectedOverlayId ?: overlays.lastOrNull()?.id ?: return@detectTransformGestures
+                                overlays = overlays.map { ov ->
+                                    if (ov.id == selId) {
+                                        ov.copy(
+                                            normX = (ov.normX + pan.x / canvasSize.width.coerceAtLeast(1)).coerceIn(0.05f, 0.95f),
+                                            normY = (ov.normY + pan.y / canvasSize.height.coerceAtLeast(1)).coerceIn(0.05f, 0.95f),
+                                            scale = (ov.scale * zoom).coerceIn(0.35f, 3.2f),
+                                            rotation = ov.rotation + rotation
+                                        )
+                                    } else ov
+                                }
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                // Subtle cutting-mat grid
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val step = size.width / 16f
+                    val cellColor = Color(0xFF1A1E24)
+                    for (r in 0 until 16) {
+                        for (c in 0 until 16) {
+                            if ((r + c) % 2 == 0) {
+                                drawRect(
+                                    color = cellColor,
+                                    topLeft = Offset(c * step, r * step),
+                                    size = Size(step, step)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (previewBitmap != null) {
+                    Image(
+                        bitmap = previewBitmap.asImageBitmap(),
+                        contentDescription = "Preview stiker",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit
+                    )
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (pack.isAnimatedPack) Icons.Rounded.Videocam else Icons.Rounded.Image,
+                            contentDescription = null,
+                            tint = StixColors.TextMuted,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Text(
+                            text = if (pack.isAnimatedPack) "Pilih video atau foto dari panel Media" else "Pilih foto dari panel Media",
+                            fontSize = 13.sp,
+                            color = StixColors.TextSecondary
+                        )
+                    }
+                }
+
+                // Draw live freehand lasso outline while in Bebas crop mode
+                if (isFreehandActive && freehandPoints.size >= 2) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val path = Path().apply {
+                            val first = freehandPoints.first()
+                            moveTo(first.first * size.width, first.second * size.height)
+                            for (i in 1 until freehandPoints.size) {
+                                val pt = freehandPoints[i]
+                                lineTo(pt.first * size.width, pt.second * size.height)
+                            }
+                            close()
+                        }
+                        drawPath(
+                            path = path,
+                            color = StixColors.Accent,
+                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                    }
+                }
+
+                // Subtle gesture hint pill at top of canvas
+                if (isFreehandActive) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 10.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(StixColors.Background.copy(alpha = 0.85f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("Gambar bentuk bebas dengan jari", fontSize = 11.sp, color = StixColors.Accent)
+                    }
+                } else if (overlays.isNotEmpty() && activeTab == EditorTab.TEXT) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 10.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(StixColors.Background.copy(alpha = 0.85f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("Geser, cubit zoom, atau putar teks di kanvas", fontSize = 11.sp, color = StixColors.TextSecondary)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddTextDialog) {
+        val fieldColors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = StixColors.Accent,
+            unfocusedBorderColor = StixColors.HairlineStrong,
+            focusedTextColor = StixColors.TextPrimary,
+            unfocusedTextColor = StixColors.TextPrimary,
+            focusedLabelColor = StixColors.Accent,
+            unfocusedLabelColor = StixColors.TextSecondary,
+            cursorColor = StixColors.Accent
+        )
+        AlertDialog(
+            onDismissRequest = { showAddTextDialog = false },
+            containerColor = StixColors.Surface,
+            shape = RoundedCornerShape(16.dp),
+            title = { Text("Tambah teks meme", color = StixColors.TextPrimary, fontSize = 17.sp) },
+            text = {
+                OutlinedTextField(
+                    value = editingTextDraft,
+                    onValueChange = { editingTextDraft = it },
+                    label = { Text("Tulis teks stiker") },
+                    maxLines = 3,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val txt = editingTextDraft.trim()
+                        if (txt.isNotEmpty()) {
+                            val newOv = TextOverlay(
+                                id = UUID.randomUUID().toString().take(8),
+                                text = txt,
+                                fontId = fonts.lastOrNull()?.id ?: "sans_bold"
+                            )
+                            overlays = overlays + newOv
+                            selectedOverlayId = newOv.id
+                        }
+                        showAddTextDialog = false
+                    },
+                    enabled = editingTextDraft.isNotBlank(),
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StixColors.Accent,
+                        contentColor = StixColors.OnAccent
+                    )
+                ) { Text("Tambah") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddTextDialog = false }) {
+                    Text("Batal", color = StixColors.TextSecondary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun MediaToolPanel(
+    isAnimatedPack: Boolean,
+    hasVideo: Boolean,
+    videoDurationSec: Float,
+    videoRange: ClosedFloatingPointRange<Float>,
+    onVideoRangeChange: (ClosedFloatingPointRange<Float>) -> Unit,
+    onPickImage: () -> Unit,
+    onPickVideo: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedButton(
+                onClick = onPickImage,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp),
+                shape = RoundedCornerShape(10.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, StixColors.HairlineStrong),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = StixColors.TextPrimary)
+            ) {
+                Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Pilih foto", fontSize = 13.sp)
+            }
+            OutlinedButton(
+                onClick = onPickVideo,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp),
+                shape = RoundedCornerShape(10.dp),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    if (isAnimatedPack) StixColors.Accent.copy(alpha = 0.5f) else StixColors.HairlineStrong
+                ),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = if (isAnimatedPack) StixColors.Accent else StixColors.TextPrimary
+                )
+            ) {
+                Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Pilih video", fontSize = 13.sp)
+            }
+        }
+
+        if (hasVideo && isAnimatedPack) {
+            val durStr = String.format(Locale.US, "%.1fs – %.1fs", videoRange.start, videoRange.endInclusive)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Potong klip video (maks 9.5 dtk)", fontSize = 12.sp, color = StixColors.TextSecondary)
+                Text(
+                    durStr,
+                    style = TextStyle(fontSize = 12.sp, color = StixColors.Accent, fontFeatureSettings = "tnum")
+                )
+            }
+            RangeSlider(
+                value = videoRange,
+                onValueChange = { r ->
+                    val end = r.endInclusive.coerceAtMost(r.start + 9.5f)
+                    onVideoRangeChange(r.start..end.coerceAtLeast(r.start + 0.4f))
+                },
+                valueRange = 0f..videoDurationSec.coerceAtLeast(1f),
+                colors = SliderDefaults.colors(
+                    thumbColor = StixColors.Accent,
+                    activeTrackColor = StixColors.Accent,
+                    inactiveTrackColor = StixColors.SurfaceRaised
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun CropToolPanel(
+    ratio: CropRatio,
+    shape: CropShape,
+    cornerRadius: Float,
+    hasFreehand: Boolean,
+    onRatioChange: (CropRatio) -> Unit,
+    onShapeChange: (CropShape) -> Unit,
+    onCornerRadiusChange: (Float) -> Unit,
+    onClearFreehand: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Rasio", fontSize = 12.sp, color = StixColors.TextSecondary, modifier = Modifier.width(46.dp))
+            CropRatio.entries.forEach { r ->
+                ToolChip(
+                    label = r.label,
+                    selected = ratio == r,
+                    onClick = { onRatioChange(r) }
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Bentuk", fontSize = 12.sp, color = StixColors.TextSecondary, modifier = Modifier.width(46.dp))
+            CropShape.entries.forEach { s ->
+                ToolChip(
+                    label = s.label,
+                    selected = shape == s,
+                    onClick = { onShapeChange(s) }
+                )
+            }
+            if (shape == CropShape.FREEHAND && hasFreehand) {
+                ToolChip(
+                    label = "Reset",
+                    selected = false,
+                    onClick = onClearFreehand
+                )
+            }
+        }
+
+        if (shape == CropShape.ROUNDED) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Radius", fontSize = 12.sp, color = StixColors.TextSecondary, modifier = Modifier.width(46.dp))
+                Slider(
+                    value = cornerRadius,
+                    onValueChange = onCornerRadiusChange,
+                    valueRange = 12f..200f,
+                    modifier = Modifier.weight(1f),
+                    colors = SliderDefaults.colors(
+                        thumbColor = StixColors.Accent,
+                        activeTrackColor = StixColors.Accent,
+                        inactiveTrackColor = StixColors.SurfaceRaised
+                    )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TextToolPanel(
+    fonts: List<com.app.stix.data.CustomFontItem>,
+    selectedOverlay: TextOverlay?,
+    onAddText: () -> Unit,
+    onImportFont: () -> Unit,
+    onSelectFont: (String) -> Unit,
+    onSelectTextColor: (Int) -> Unit,
+    onSelectStrokeColor: (Int) -> Unit,
+    onDeleteOverlay: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onAddText,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp),
+                shape = RoundedCornerShape(8.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, StixColors.HairlineStrong),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = StixColors.TextPrimary)
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Teks", fontSize = 12.sp)
+            }
+            OutlinedButton(
+                onClick = onImportFont,
+                modifier = Modifier
+                    .weight(1.2f)
+                    .height(40.dp),
+                shape = RoundedCornerShape(8.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, StixColors.Accent.copy(alpha = 0.45f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = StixColors.Accent)
+            ) {
+                Icon(Icons.Rounded.FontDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Impor font", fontSize = 12.sp)
+            }
+            if (selectedOverlay != null) {
+                IconButton(
+                    onClick = onDeleteOverlay,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(StixColors.DangerTint)
+                ) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Hapus teks", tint = StixColors.Danger, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+
+        // Font selector chips
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            fonts.forEach { f ->
+                ToolChip(
+                    label = f.displayName,
+                    selected = selectedOverlay?.fontId == f.id,
+                    onClick = { onSelectFont(f.id) }
+                )
+            }
+        }
+
+        if (selectedOverlay != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Isi", fontSize = 11.sp, color = StixColors.TextMuted)
+                    TEXT_SWATCHES.forEach { c ->
+                        ColorDot(
+                            colorInt = c,
+                            selected = selectedOverlay.textColor == c,
+                            onClick = { onSelectTextColor(c) }
+                        )
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Tepi", fontSize = 11.sp, color = StixColors.TextMuted)
+                    listOf(0xFF0E1012.toInt(), 0xFFFFFFFF.toInt()).forEach { c ->
+                        ColorDot(
+                            colorInt = c,
+                            selected = selectedOverlay.strokeColor == c,
+                            onClick = { onSelectStrokeColor(c) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioToolPanel(
+    audioLabel: String?,
+    audioDurationSec: Float,
+    audioRange: ClosedFloatingPointRange<Float>,
+    videoHasAudio: Boolean,
+    isRecording: Boolean,
+    recordSeconds: Int,
+    isPlaying: Boolean,
+    onPickAudio: () -> Unit,
+    onUseVideoAudio: () -> Unit,
+    onToggleRecord: () -> Unit,
+    onAudioRangeChange: (ClosedFloatingPointRange<Float>) -> Unit,
+    onTogglePlay: () -> Unit,
+    onClearAudio: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onPickAudio,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp),
+                shape = RoundedCornerShape(8.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, StixColors.HairlineStrong),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = StixColors.TextPrimary)
+            ) {
+                Icon(Icons.Rounded.Audiotrack, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("File audio", fontSize = 12.sp)
+            }
+
+            OutlinedButton(
+                onClick = onToggleRecord,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp),
+                shape = RoundedCornerShape(8.dp),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    if (isRecording) StixColors.Danger else StixColors.HairlineStrong
+                ),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = if (isRecording) StixColors.Danger else StixColors.TextPrimary
+                )
+            ) {
+                Icon(
+                    if (isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(if (isRecording) "Stop (${recordSeconds}s)" else "Rekam", fontSize = 12.sp)
+            }
+
+            if (videoHasAudio) {
+                OutlinedButton(
+                    onClick = onUseVideoAudio,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, StixColors.Accent.copy(alpha = 0.45f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StixColors.Accent)
+                ) {
+                    Text("Dari video", fontSize = 12.sp)
+                }
+            }
+        }
+
+        if (audioLabel != null && audioDurationSec > 0f) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(
+                        onClick = onTogglePlay,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(StixColors.AccentTint)
+                    ) {
+                        Icon(
+                            if (isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                            contentDescription = "Putar audio",
+                            tint = StixColors.Accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Column {
+                        Text(audioLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = StixColors.TextPrimary)
+                        val span = String.format(Locale.US, "%.1fs – %.1fs (maks 10s)", audioRange.start, audioRange.endInclusive)
+                        Text(
+                            span,
+                            style = TextStyle(fontSize = 11.sp, color = StixColors.TextMuted, fontFeatureSettings = "tnum")
+                        )
+                    }
+                }
+                IconButton(onClick = onClearAudio) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Hapus audio", tint = StixColors.TextSecondary, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            if (audioDurationSec > 1.0f) {
+                RangeSlider(
+                    value = audioRange,
+                    onValueChange = onAudioRangeChange,
+                    valueRange = 0f..audioDurationSec,
+                    colors = SliderDefaults.colors(
+                        thumbColor = StixColors.Accent,
+                        activeTrackColor = StixColors.Accent,
+                        inactiveTrackColor = StixColors.SurfaceRaised
+                    )
+                )
+            }
+        } else {
+            Text(
+                text = "Opsional — tambahkan suara hingga 10 detik untuk membuat stiker audio WhatsApp native.",
+                fontSize = 12.sp,
+                color = StixColors.TextMuted
+            )
+        }
+    }
+}
+
+@Composable
+private fun ToolChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) StixColors.AccentTint else StixColors.SurfaceRaised)
+            .border(
+                1.dp,
+                if (selected) StixColors.Accent else StixColors.Hairline,
+                RoundedCornerShape(8.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (selected) StixColors.Accent else StixColors.TextSecondary
+        )
+    }
+}
+
+@Composable
+private fun ColorDot(
+    colorInt: Int,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .background(Color(colorInt))
+            .border(
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) StixColors.Accent else StixColors.HairlineStrong,
+                shape = CircleShape
+            )
+            .clickable(onClick = onClick)
+    )
+}

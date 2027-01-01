@@ -1,0 +1,61 @@
+package com.app.stix.data
+
+import androidx.compose.runtime.Immutable
+
+@Immutable
+data class StickerItem(
+    val id: String,
+    val imageFileName: String,
+    val soundFileName: String? = null,
+    val emojis: List<String> = listOf("\u2728"),
+    val isAnimated: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    val hasSound: Boolean get() = !soundFileName.isNullOrBlank()
+}
+
+@Immutable
+data class StickerPack(
+    val identifier: String,
+    val name: String,
+    val publisher: String,
+    val trayImageFile: String = "tray.png",
+    val imageDataVersion: Int = 1,
+    val isAnimatedPack: Boolean = false,
+    val stickers: List<StickerItem> = emptyList(),
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    val soundCount: Int get() = stickers.count { it.hasSound }
+}
+
+@Immutable
+data class CustomFontItem(
+    val id: String,
+    val displayName: String,
+    val fileName: String? // null = built-in system font
+)
+
+enum class CropRatio(val label: String) {
+    SQUARE("1:1"),
+    ORIGINAL("Asli")
+}
+
+enum class CropShape(val label: String) {
+    RECT("Kotak"),
+    ROUNDED("Rounded"),
+    CIRCLE("Bulat"),
+    FREEHAND("Bebas")
+}
+
+@Immutable
+data class TextOverlay(
+    val id: String,
+    val text: String,
+    val fontId: String = "sans_bold",
+    val textColor: Int = 0xFFFFFFFF.toInt(),
+    val strokeColor: Int = 0xFF0E1012.toInt(),
+    val normX: Float = 0.5f,
+    val normY: Float = 0.82f,
+    val scale: Float = 1.0f,
+    val rotation: Float = 0f
+)
