@@ -29,5 +29,5 @@ jobs:
       - name: Upload Stix Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: Stix-v1.1.5-vc7-debug
+          name: Stix-v1.1.6-vc8-debug
           path: app/build/outputs/apk/debug/*.apk

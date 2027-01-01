@@ -97,15 +97,15 @@ object StixIcons {
         ImageVector.Builder("StixPaletteSwatch", 24.dp, 24.dp, 24f, 24f).apply {
             path(stroke = ink, strokeLineWidth = 1.85f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
                 moveTo(12f, 3.2f)
-                cubicTo(7.1f, 3.2f, 3.2f, 7.1f, 3.2f, 12f)
-                cubicTo(3.2f, 16.9f, 7.1f, 20.8f, 12f, 20.8f)
-                cubicTo(13.5f, 20.8f, 14.6f, 19.8f, 14.6f, 18.5f)
-                cubicTo(14.6f, 17.9f, 14.3f, 17.4f, 14.0f, 17.0f)
-                cubicTo(13.7f, 16.6f, 13.5f, 16.1f, 13.5f, 15.6f)
-                cubicTo(13.5f, 14.6f, 14.3f, 13.8f, 15.3f, 13.8f)
+                curveTo(7.1f, 3.2f, 3.2f, 7.1f, 3.2f, 12f)
+                curveTo(3.2f, 16.9f, 7.1f, 20.8f, 12f, 20.8f)
+                curveTo(13.5f, 20.8f, 14.6f, 19.8f, 14.6f, 18.5f)
+                curveTo(14.6f, 17.9f, 14.3f, 17.4f, 14.0f, 17.0f)
+                curveTo(13.7f, 16.6f, 13.5f, 16.1f, 13.5f, 15.6f)
+                curveTo(13.5f, 14.6f, 14.3f, 13.8f, 15.3f, 13.8f)
                 lineTo(17.4f, 13.8f)
-                cubicTo(19.3f, 13.8f, 20.8f, 12.3f, 20.8f, 10.4f)
-                cubicTo(20.8f, 6.4f, 16.9f, 3.2f, 12f, 3.2f)
+                curveTo(19.3f, 13.8f, 20.8f, 12.3f, 20.8f, 10.4f)
+                curveTo(20.8f, 6.4f, 16.9f, 3.2f, 12f, 3.2f)
                 close()
             }
             path(fill = ink) {
@@ -223,8 +223,8 @@ object StixIcons {
                 quadTo(9f, 14.2f, 9f, 11.2f); lineTo(9f, 6.5f)
                 quadTo(9f, 3.5f, 12f, 3.5f); close()
                 moveTo(6f, 11.2f)
-                cubicTo(6f, 14.8f, 8.6f, 17.4f, 12f, 17.4f)
-                cubicTo(15.4f, 17.4f, 18f, 14.8f, 18f, 11.2f)
+                curveTo(6f, 14.8f, 8.6f, 17.4f, 12f, 17.4f)
+                curveTo(15.4f, 17.4f, 18f, 14.8f, 18f, 11.2f)
                 moveTo(12f, 17.4f); lineTo(12f, 20.5f)
                 moveTo(9.2f, 20.5f); lineTo(14.8f, 20.5f)
             }
