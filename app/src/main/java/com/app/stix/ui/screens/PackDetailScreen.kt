@@ -414,7 +414,11 @@ fun PackDetailScreen(
                         val soundKb = remember(pack.identifier, item.soundFileName) {
                             item.soundFileName?.let { fn ->
                                 val f = repository.getAssetFile(pack.identifier, fn)
-                                if (f.exists()) "${(f.length() / 1024).coerceAtLeast(1)}K" else null
+                                if (f.exists()) {
+                                    val ext = fn.substringAfterLast('.', "").uppercase()
+                                    val kb = (f.length() / 1024).coerceAtLeast(1)
+                                    if (ext.isNotEmpty()) "$ext ${kb}K" else "${kb}K"
+                                } else null
                             }
                         }
                         val isPlaying = playingStickerId == item.id

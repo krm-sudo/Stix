@@ -99,7 +99,7 @@ class StickerContentProvider : ContentProvider() {
         val file = repository.getAssetFile(identifier, fileName)
         if (!file.exists()) throw FileNotFoundException("Sticker asset not found: ${file.name}")
         val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-        return AssetFileDescriptor(pfd, 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+        return AssetFileDescriptor(pfd, 0, file.length())
     }
 
     override fun getType(uri: Uri): String {
