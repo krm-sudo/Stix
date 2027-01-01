@@ -1,6 +1,7 @@
 package com.app.stix
 
 import android.app.Activity
+import android.content.Context
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -39,20 +40,39 @@ private sealed interface StixRoute {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            statusBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
         )
         super.onCreate(savedInstanceState)
         setContent {
-            StixTheme {
-                StixApp()
+            val prefs = remember { getSharedPreferences("stix_prefs", Context.MODE_PRIVATE) }
+            var useDynamicColor by remember { mutableStateOf(prefs.getBoolean("dynamic_color", true)) }
+
+            StixTheme(useDynamicColor = useDynamicColor) {
+                StixApp(
+                    useDynamicColor = useDynamicColor,
+                    onToggleDynamicColor = {
+                        val next = !useDynamicColor
+                        useDynamicColor = next
+                        prefs.edit().putBoolean("dynamic_color", next).apply()
+                    }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun StixApp() {
+private fun StixApp(
+    useDynamicColor: Boolean,
+    onToggleDynamicColor: () -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repository = remember { StickerRepository(context.applicationContext) }
@@ -94,6 +114,8 @@ private fun StixApp() {
                 packs = packs,
                 whitelistedIds = whitelistedIds,
                 repository = repository,
+                useDynamicColor = useDynamicColor,
+                onToggleDynamicColor = onToggleDynamicColor,
                 onCreatePack = { name, author, mode, isAnimated ->
                     val created = repository.createPack(name, author, mode, isAnimated)
                     packs = repository.loadPacks()

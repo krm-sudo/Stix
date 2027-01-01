@@ -17,12 +17,12 @@ import java.nio.ByteOrder
 
 /**
  * Fast single-pass Pure-Kotlin Animated WebP (RIFF VP8X + ANIM + ANMF) encoder.
- * Supports video clips up to 60 seconds, extracts frames ONCE at 512px, and adapts
- * quality/frame-skip strictly in memory to stay under WhatsApp's 500 KB animated limit.
+ * Trims any window up to 9.8s from any video (even 60s+), extracts frames ONCE at 512px,
+ * and adapts quality/frame-skip strictly in memory to stay under WhatsApp's 500 KB animated limit.
  */
 object AnimatedWebpEncoder {
-    private const val MAX_ANIM_BYTES = 485 * 1024 // Safe margin under WhatsApp 500 KB animated limit
-    const val MAX_VIDEO_MS = 60_000L
+    private const val MAX_ANIM_BYTES = 485 * 1024
+    const val MAX_VIDEO_MS = 9_800L // WhatsApp official animated sticker max duration is 10s
 
     data class EncodeResult(
         val success: Boolean,
@@ -58,16 +58,12 @@ object AnimatedWebpEncoder {
             val safeEnd = endMs.coerceIn(safeStart + 300L, minOf(totalDurMs, safeStart + MAX_VIDEO_MS))
             val clipDurMs = (safeEnd - safeStart).coerceAtLeast(400L)
 
-            // Adaptive target frame count so even 60s clips decode fast in 1 pass
             val targetFrames = when {
-                clipDurMs <= 4_000L -> (clipDurMs / 130L).toInt().coerceIn(6, 28)
-                clipDurMs <= 12_000L -> (clipDurMs / 250L).toInt().coerceIn(16, 36)
-                clipDurMs <= 30_000L -> 36
-                else -> 40
+                clipDurMs <= 3_500L -> (clipDurMs / 120L).toInt().coerceIn(8, 28)
+                else -> (clipDurMs / 220L).toInt().coerceIn(16, 36)
             }
-            val baseFrameDurationMs = (clipDurMs / targetFrames.coerceAtLeast(2)).toInt().coerceIn(60, 2000)
+            val baseFrameDurationMs = (clipDurMs / targetFrames.coerceAtLeast(2)).toInt().coerceIn(60, 1000)
 
-            // PASS 1 (single-pass): extract scaled 512px frames ONCE using fast sync seeks
             for (i in 0 until targetFrames) {
                 val timeUs = (safeStart + (clipDurMs * i) / targetFrames.coerceAtLeast(1)) * 1000L
                 val raw = extractFastFrame(retriever, timeUs) ?: continue
@@ -94,7 +90,6 @@ object AnimatedWebpEncoder {
                 return EncodeResult(false, previewFrame, 0, "Gagal membaca frame video")
             }
 
-            // PASS 2 (in-memory only — instant): adapt quality & frame-step to stay <= 485 KB
             onProgress(0.75f, "Mengompres animasi WebP...")
             val attempts = listOf(
                 Pair(1, 72),
@@ -120,7 +115,7 @@ object AnimatedWebpEncoder {
                     i += step
                 }
                 if (framePayloads.isEmpty()) continue
-                val effectiveDur = (baseFrameDurationMs * step).coerceIn(60, 4000)
+                val effectiveDur = (baseFrameDurationMs * step).coerceIn(60, 2000)
                 val muxed = muxAnimatedWebp(
                     width = StickerRenderer.STICKER_SIZE,
                     height = StickerRenderer.STICKER_SIZE,
@@ -139,7 +134,7 @@ object AnimatedWebpEncoder {
                     false,
                     previewFrame,
                     finalBytes.size,
-                    "Ukuran animasi (${finalBytes.size / 1024} KB) melebihi batas 500 KB WhatsApp. Coba perpendek durasi klip."
+                    "Ukuran animasi (${finalBytes.size / 1024} KB) melebihi batas 500 KB WhatsApp"
                 )
             }
 
@@ -162,10 +157,6 @@ object AnimatedWebpEncoder {
         }
     }
 
-    /**
-     * Wraps a static 512x512 bitmap into a valid 2-frame Animated WebP so photos added
-     * inside an animated/video pack still pass WhatsApp's strict animated-pack validator.
-     */
     fun encodeStaticBitmapAsAnimatedWebp(rendered: Bitmap, outFile: File): EncodeResult {
         return try {
             var quality = 80

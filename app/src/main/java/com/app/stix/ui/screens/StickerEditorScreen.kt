@@ -17,7 +17,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -45,32 +44,37 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.Crop
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.SmartDisplay
+import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Crop
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.TextFields
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -97,6 +101,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -110,7 +115,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.app.stix.data.CropRatio
 import com.app.stix.data.CropShape
-import com.app.stix.data.PackMode
 import com.app.stix.data.StickerPack
 import com.app.stix.data.StickerRepository
 import com.app.stix.data.TextOverlay
@@ -119,7 +123,6 @@ import com.app.stix.media.AudioTranscoder
 import com.app.stix.media.StickerRenderer
 import com.app.stix.ui.components.ExpressiveMorphChip
 import com.app.stix.ui.components.SaveProgressCard
-import com.app.stix.ui.theme.StixColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -129,29 +132,34 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.math.hypot
 
-private enum class EditorTab(val label: String, val icon: ImageVector) {
-    MEDIA("Media", Icons.Rounded.Image),
-    CROP("Crop", Icons.Rounded.Crop),
-    TEXT("Teks", Icons.Rounded.TextFields),
-    AUDIO("Audio", Icons.Rounded.GraphicEq)
+private enum class EditorTab(
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+) {
+    MEDIA("Media", Icons.Rounded.PhotoLibrary, Icons.Outlined.PhotoLibrary),
+    CROP("Crop", Icons.Rounded.Crop, Icons.Outlined.Crop),
+    TEXT("Teks", Icons.Rounded.TextFields, Icons.Outlined.TextFields),
+    AUDIO("Audio", Icons.Rounded.GraphicEq, Icons.Outlined.GraphicEq)
 }
 
-private const val MAX_CLIP_SECONDS = 60f
+// WhatsApp official hard limit for both animated stickers & sticker sounds is 10.0s (safe window 9.8s)
+private const val MAX_WA_WINDOW_SECONDS = 9.8f
 
 private val TEXT_SWATCHES = listOf(
     0xFFFFFFFF.toInt(),
-    0xFF0E1012.toInt(),
-    0xFF2EE68A.toInt(),
+    0xFF101411.toInt(),
+    0xFF5EE8A2.toInt(),
     0xFFF7D154.toInt(),
     0xFFFF6B6B.toInt(),
     0xFF63B3FF.toInt()
 )
 
-private fun clampRange(
+private fun clampWaWindow(
     start: Float,
     end: Float,
     maxDur: Float,
-    maxSpan: Float = MAX_CLIP_SECONDS
+    maxSpan: Float = MAX_WA_WINDOW_SECONDS
 ): ClosedFloatingPointRange<Float> {
     val safeMax = maxDur.coerceAtLeast(0.5f)
     val minSpan = minOf(0.3f, safeMax)
@@ -171,9 +179,7 @@ fun StickerEditorScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var activeTab by remember {
-        mutableStateOf(if (pack.packMode == PackMode.AUDIO) EditorTab.MEDIA else EditorTab.MEDIA)
-    }
+    var activeTab by remember { mutableStateOf(EditorTab.MEDIA) }
     var isSaving by remember { mutableStateOf(false) }
     var saveProgress by remember { mutableFloatStateOf(0f) }
     var saveStage by remember { mutableStateOf("Menyiapkan stiker...") }
@@ -182,27 +188,23 @@ fun StickerEditorScreen(
         if (!isSaving) onClose()
     }
 
-    // Visual media state
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var videoUri by remember { mutableStateOf<Uri?>(null) }
     var videoDurationMs by remember { mutableLongStateOf(0L) }
     var videoHasAudio by remember { mutableStateOf(false) }
     var videoRange by remember { mutableStateOf(0f..5f) }
 
-    // Crop state
     var ratio by remember { mutableStateOf(CropRatio.SQUARE) }
     var shape by remember { mutableStateOf(CropShape.RECT) }
     var cornerRadius by remember { mutableFloatStateOf(64f) }
     var freehandPoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
 
-    // Meme text & custom font state (rendered live at 120fps without bitmap reallocation)
     var fonts by remember { mutableStateOf(repository.loadCustomFonts()) }
     var overlays by remember { mutableStateOf<List<TextOverlay>>(emptyList()) }
     var selectedOverlayId by remember { mutableStateOf<String?>(null) }
     var showAddTextDialog by remember { mutableStateOf(false) }
     var editingTextDraft by remember { mutableStateOf("") }
 
-    // Audio sticker state (supports up to 60 seconds)
     var audioUri by remember { mutableStateOf<Uri?>(null) }
     var audioLabel by remember { mutableStateOf<String?>(null) }
     var audioDurationMs by remember { mutableLongStateOf(0L) }
@@ -226,7 +228,6 @@ fun StickerEditorScreen(
         }
     }
 
-    // Auto-stop audio preview at trimmed audioRange.endInclusive
     LaunchedEffect(isPlayingAudio, audioRange) {
         if (isPlayingAudio) {
             val endMs = (audioRange.endInclusive * 1000f).toInt()
@@ -247,11 +248,11 @@ fun StickerEditorScreen(
         }
     }
 
-    // Recording timer up to 60 seconds
+    // Recording auto-stops safely at 9s (under WhatsApp 10s hard validator limit)
     LaunchedEffect(isRecording) {
         if (isRecording) {
             recordSeconds = 0
-            while (isRecording && recordSeconds < MAX_CLIP_SECONDS.toInt()) {
+            while (isRecording && recordSeconds < 9) {
                 delay(1000)
                 recordSeconds++
             }
@@ -267,13 +268,12 @@ fun StickerEditorScreen(
                     audioUri = uri
                     audioLabel = "Rekaman suara"
                     audioDurationMs = dur
-                    audioRange = clampRange(0f, maxDurSec, maxDurSec)
+                    audioRange = clampWaWindow(0f, maxDurSec, maxDurSec)
                 }
             }
         }
     }
 
-    // Base cropped bitmap ONLY (recomputed only when image or crop changes — NOT during text drags)
     val baseCroppedBitmap = remember(
         sourceBitmap,
         ratio,
@@ -347,10 +347,9 @@ fun StickerEditorScreen(
                     videoUri = uri
                     videoDurationMs = dur
                     videoHasAudio = hasAud
-                    val initialRange = clampRange(0f, durSec, durSec)
+                    val initialRange = clampWaWindow(0f, durSec, durSec)
                     videoRange = initialRange
 
-                    // Auto-attach video audio if the video has an audio track
                     if (hasAud) {
                         audioUri = uri
                         audioLabel = "Suara dari video"
@@ -381,7 +380,7 @@ fun StickerEditorScreen(
                     audioUri = uri
                     audioLabel = "Audio kustom"
                     audioDurationMs = dur
-                    audioRange = clampRange(0f, durSec, durSec)
+                    audioRange = clampWaWindow(0f, durSec, durSec)
                 } else {
                     Toast.makeText(context, "File audio tidak terbaca", Toast.LENGTH_SHORT).show()
                 }
@@ -444,7 +443,7 @@ fun StickerEditorScreen(
             audioUri = uri
             audioLabel = "Rekaman suara"
             audioDurationMs = dur
-            audioRange = clampRange(0f, durSec, durSec)
+            audioRange = clampWaWindow(0f, durSec, durSec)
         }
     }
 
@@ -485,7 +484,7 @@ fun StickerEditorScreen(
                         repository = repository,
                         outFile = webpFile,
                         onProgress = { p, stage ->
-                            saveProgress = if (audioUri != null) p * 0.78f else p
+                            saveProgress = if (audioUri != null) p * 0.76f else p
                             saveStage = stage
                         }
                     )
@@ -508,7 +507,6 @@ fun StickerEditorScreen(
                         repository = repository
                     )
                     if (pack.isAnimatedPack) {
-                        // Wrap static photo as 2-frame animated WebP so WhatsApp accepts it in Video packs
                         saveProgress = 0.60f
                         saveStage = "Mengemas untuk pack video..."
                         val wrapRes = AnimatedWebpEncoder.encodeStaticBitmapAsAnimatedWebp(rendered, webpFile)
@@ -531,25 +529,23 @@ fun StickerEditorScreen(
                     }
                 }
 
-                // Optional native WhatsApp audio (.m4a up to 60s)
+                // Native WhatsApp audio (.opus primary, edts-stripped .m4a fallback, <= 9.8s, <= 248 KB)
                 var soundName: String? = null
                 val selAudio = audioUri
                 if (selAudio != null) {
-                    saveProgress = 0.82f
-                    saveStage = "Mengompres audio stiker..."
-                    val candidateName = "$baseId.m4a"
-                    val soundFile = repository.getAssetFile(pack.identifier, candidateName)
-                    val audioRes = AudioTranscoder.transcodeToStickerM4a(
+                    saveProgress = 0.80f
+                    saveStage = "Mengompres audio Opus WhatsApp..."
+                    val audioRes = AudioTranscoder.transcodeToWhatsAppSound(
                         context = context,
                         sourceUri = selAudio,
                         startMs = (audioRange.start * 1000f).toLong(),
                         endMs = (audioRange.endInclusive * 1000f).toLong(),
-                        outFile = soundFile
+                        packDir = repository.getPackDir(pack.identifier),
+                        baseId = baseId
                     )
-                    if (audioRes.success) {
-                        soundName = candidateName
+                    if (audioRes.success && !audioRes.fileName.isNullOrBlank()) {
+                        soundName = audioRes.fileName
                     } else {
-                        soundFile.delete()
                         audioWarning = audioRes.error ?: "Audio gagal dikompres, stiker disimpan tanpa suara"
                     }
                 }
@@ -581,46 +577,50 @@ fun StickerEditorScreen(
     }
 
     var canvasSize by remember { mutableStateOf(IntSize(1, 1)) }
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val checkerColor = MaterialTheme.colorScheme.surfaceContainerHigh
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
-            containerColor = StixColors.Background,
+            containerColor = MaterialTheme.colorScheme.surface,
             topBar = {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    IconButton(onClick = onClose, enabled = !isSaving) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Tutup", tint = StixColors.TextPrimary)
+                    FilledTonalIconButton(
+                        onClick = onClose,
+                        enabled = !isSaving,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        )
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Tutup")
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Ruang edit",
-                            style = MaterialTheme.typography.titleMedium
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = "${pack.name} • ${pack.packMode.shortLabel}",
                             fontSize = 12.sp,
-                            color = StixColors.TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1
                         )
                     }
                     Button(
                         onClick = { saveSticker() },
                         enabled = sourceBitmap != null && !isSaving,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = StixColors.Accent,
-                            contentColor = StixColors.OnAccent,
-                            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            disabledContentColor = StixColors.TextMuted
-                        ),
-                        modifier = Modifier.padding(end = 8.dp)
+                        shape = CircleShape
                     ) {
-                        Text("Simpan", style = MaterialTheme.typography.labelLarge, color = if (sourceBitmap != null && !isSaving) StixColors.OnAccent else StixColors.TextMuted)
+                        Text("Simpan", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             },
@@ -647,7 +647,7 @@ fun StickerEditorScreen(
                                     videoRange = videoRange,
                                     onVideoRangeChange = { r ->
                                         val maxDur = (videoDurationMs / 1000f).coerceAtLeast(0.5f)
-                                        val clamped = clampRange(r.start, r.endInclusive, maxDur)
+                                        val clamped = clampWaWindow(r.start, r.endInclusive, maxDur)
                                         videoRange = clamped
                                         if (audioUri == videoUri) {
                                             audioRange = clamped
@@ -713,7 +713,7 @@ fun StickerEditorScreen(
                                         audioUri = vUri
                                         audioLabel = "Suara dari video"
                                         audioDurationMs = videoDurationMs
-                                        audioRange = clampRange(videoRange.start, videoRange.endInclusive, durSec)
+                                        audioRange = clampWaWindow(videoRange.start, videoRange.endInclusive, durSec)
                                     },
                                     onToggleRecord = {
                                         if (isRecording) {
@@ -729,7 +729,7 @@ fun StickerEditorScreen(
                                     },
                                     onAudioRangeChange = { r ->
                                         val maxDur = (audioDurationMs / 1000f).coerceAtLeast(0.5f)
-                                        audioRange = clampRange(r.start, r.endInclusive, maxDur)
+                                        audioRange = clampWaWindow(r.start, r.endInclusive, maxDur)
                                     },
                                     onTogglePlay = {
                                         val u = audioUri ?: return@AudioToolPanel
@@ -761,50 +761,69 @@ fun StickerEditorScreen(
                             }
                         }
 
-                        // Expressive pill tab switcher
+                        // Google Pixel NavigationBar-style pill tab switcher with dual-state icons
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly
                         ) {
                             EditorTab.entries.forEach { tab ->
                                 val selected = tab == activeTab
-                                val tabCorner by animateDpAsState(
-                                    targetValue = if (selected) 24.dp else 14.dp,
+                                val pillWidth by animateDpAsState(
+                                    targetValue = if (selected) 64.dp else 36.dp,
                                     animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
-                                    label = "tab_corner"
+                                    label = "nav_pill_w"
                                 )
-                                val tabBg by animateColorAsState(
-                                    targetValue = if (selected) StixColors.AccentContainer else Color.Transparent,
-                                    label = "tab_bg"
+                                val pillBg by animateColorAsState(
+                                    targetValue = if (selected) {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    label = "nav_pill_bg"
                                 )
-                                val tabFg by animateColorAsState(
-                                    targetValue = if (selected) StixColors.AccentSoft else StixColors.TextSecondary,
-                                    label = "tab_fg"
+                                val iconTint by animateColorAsState(
+                                    targetValue = if (selected) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    label = "nav_icon_tint"
                                 )
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(50.dp)
-                                        .clip(RoundedCornerShape(tabCorner))
-                                        .background(tabBg)
-                                        .clickable { activeTab = tab },
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable { activeTab = tab }
+                                        .padding(vertical = 4.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = tab.icon,
-                                        contentDescription = tab.label,
-                                        tint = tabFg,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                    Spacer(Modifier.height(2.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .width(pillWidth)
+                                            .height(32.dp)
+                                            .clip(CircleShape)
+                                            .background(pillBg),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label,
+                                            tint = iconTint,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                     Text(
                                         text = tab.label,
                                         fontSize = 11.sp,
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = tabFg
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
                                     )
                                 }
                             }
@@ -825,12 +844,12 @@ fun StickerEditorScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(1f)
-                        .clip(RoundedCornerShape(26.dp))
+                        .clip(RoundedCornerShape(28.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                         .border(
-                            width = if (isFreehandActive) 2.dp else 1.dp,
-                            color = if (isFreehandActive) StixColors.Accent else StixColors.OutlineVariant,
-                            shape = RoundedCornerShape(26.dp)
+                            width = if (isFreehandActive) 2.dp else 0.dp,
+                            color = if (isFreehandActive) primaryColor else Color.Transparent,
+                            shape = RoundedCornerShape(28.dp)
                         )
                         .onSizeChanged { canvasSize = it }
                         .pointerInput(isFreehandActive, canvasSize) {
@@ -885,15 +904,13 @@ fun StickerEditorScreen(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    // Subtle cutting-mat checkerboard
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val step = size.width / 16f
-                        val cellColor = Color(0xFF1A1E24)
                         for (r in 0 until 16) {
                             for (c in 0 until 16) {
                                 if ((r + c) % 2 == 0) {
                                     drawRect(
-                                        color = cellColor,
+                                        color = checkerColor.copy(alpha = 0.55f),
                                         topLeft = Offset(c * step, r * step),
                                         size = Size(step, step)
                                     )
@@ -917,27 +934,28 @@ fun StickerEditorScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(52.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = if (pack.isAnimatedPack) Icons.Rounded.Videocam else Icons.Rounded.Image,
+                                    imageVector = if (pack.isAnimatedPack) Icons.Rounded.SmartDisplay else Icons.Rounded.PhotoLibrary,
                                     contentDescription = null,
-                                    tint = StixColors.Accent,
-                                    modifier = Modifier.size(26.dp)
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(28.dp)
                                 )
                             }
                             Text(
                                 text = if (pack.isAnimatedPack) "Pilih video atau foto dari panel Media" else "Pilih foto dari panel Media",
-                                style = MaterialTheme.typography.bodyMedium
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
-                    // 120fps Live Text Overlay Canvas (zero bitmap reallocation while dragging/zooming)
                     if (overlays.isNotEmpty()) {
+                        val selectionArgb = primaryColor.toArgb()
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val scaleFactor = size.width / StickerRenderer.STICKER_SIZE.toFloat()
                             val nativeCanvas = drawContext.canvas.nativeCanvas
@@ -975,7 +993,7 @@ fun StickerEditorScreen(
                                     val totalH = lines.size * lineHeight
                                     val pad = 12f * scaleFactor
                                     val boxPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-                                        color = 0xFF2EE68A.toInt()
+                                        color = selectionArgb
                                         style = AndroidPaint.Style.STROKE
                                         strokeWidth = 2.5f
                                     }
@@ -999,7 +1017,6 @@ fun StickerEditorScreen(
                         }
                     }
 
-                    // Live freehand lasso outline while in Bebas crop mode
                     if (isFreehandActive && freehandPoints.size >= 2) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val path = Path().apply {
@@ -1013,23 +1030,22 @@ fun StickerEditorScreen(
                             }
                             drawPath(
                                 path = path,
-                                color = StixColors.Accent,
+                                color = primaryColor,
                                 style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                             )
                         }
                     }
 
-                    // Subtle gesture hint pill
                     if (isFreehandActive) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .padding(top = 12.dp)
                                 .clip(CircleShape)
-                                .background(StixColors.Background.copy(alpha = 0.88f))
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f))
                                 .padding(horizontal = 12.dp, vertical = 5.dp)
                         ) {
-                            Text("Gambar bentuk bebas dengan jari", fontSize = 11.sp, color = StixColors.AccentSoft)
+                            Text("Gambar bentuk bebas dengan jari", fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
                         }
                     } else if (overlays.isNotEmpty() && activeTab == EditorTab.TEXT) {
                         Box(
@@ -1037,22 +1053,21 @@ fun StickerEditorScreen(
                                 .align(Alignment.TopCenter)
                                 .padding(top = 12.dp)
                                 .clip(CircleShape)
-                                .background(StixColors.Background.copy(alpha = 0.88f))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f))
                                 .padding(horizontal = 12.dp, vertical = 5.dp)
                         ) {
-                            Text("Ketuk teks untuk pilih • Geser, cubit zoom, putar", fontSize = 11.sp, color = StixColors.TextSecondary)
+                            Text("Ketuk teks • Geser, cubit zoom, putar", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
             }
         }
 
-        // Live Save Progress Scrim & Card
         if (isSaving) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.65f))
+                    .background(Color.Black.copy(alpha = 0.62f))
                     .clickable(enabled = false) {},
                 contentAlignment = Alignment.Center
             ) {
@@ -1065,15 +1080,6 @@ fun StickerEditorScreen(
     }
 
     if (showAddTextDialog) {
-        val fieldColors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = StixColors.Accent,
-            unfocusedBorderColor = StixColors.Outline,
-            focusedTextColor = StixColors.TextPrimary,
-            unfocusedTextColor = StixColors.TextPrimary,
-            focusedLabelColor = StixColors.Accent,
-            unfocusedLabelColor = StixColors.TextSecondary,
-            cursorColor = StixColors.Accent
-        )
         AlertDialog(
             onDismissRequest = { showAddTextDialog = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1085,8 +1091,7 @@ fun StickerEditorScreen(
                     onValueChange = { editingTextDraft = it },
                     label = { Text("Tulis teks stiker") },
                     maxLines = 3,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = fieldColors,
+                    shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
@@ -1106,16 +1111,12 @@ fun StickerEditorScreen(
                         showAddTextDialog = false
                     },
                     enabled = editingTextDraft.isNotBlank(),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = StixColors.Accent,
-                        contentColor = StixColors.OnAccent
-                    )
+                    shape = CircleShape
                 ) { Text("Tambah", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
                 TextButton(onClick = { showAddTextDialog = false }) {
-                    Text("Batal", color = StixColors.TextSecondary)
+                    Text("Batal")
                 }
             }
         )
@@ -1137,34 +1138,41 @@ private fun MediaToolPanel(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            OutlinedButton(
+            FilledTonalButton(
                 onClick = onPickImage,
                 modifier = Modifier
                     .weight(1f)
-                    .height(46.dp),
+                    .height(48.dp),
                 shape = CircleShape,
-                border = BorderStroke(1.dp, StixColors.Outline),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = StixColors.TextPrimary)
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                )
             ) {
-                Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(17.dp))
+                Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Pilih foto", fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
-            OutlinedButton(
+            FilledTonalButton(
                 onClick = onPickVideo,
                 modifier = Modifier
                     .weight(1f)
-                    .height(46.dp),
+                    .height(48.dp),
                 shape = CircleShape,
-                border = BorderStroke(
-                    1.dp,
-                    if (isAnimatedPack) StixColors.Accent.copy(alpha = 0.6f) else StixColors.Outline
-                ),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = if (isAnimatedPack) StixColors.AccentSoft else StixColors.TextPrimary
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = if (isAnimatedPack) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    contentColor = if (isAnimatedPack) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
                 )
             ) {
-                Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(17.dp))
+                Icon(Icons.Outlined.SmartDisplay, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Pilih video", fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
@@ -1172,28 +1180,23 @@ private fun MediaToolPanel(
 
         if (hasVideo && isAnimatedPack && videoDurationSec > 0.6f) {
             val safeMax = videoDurationSec.coerceAtLeast(0.6f)
-            val safeVal = clampRange(videoRange.start, videoRange.endInclusive, safeMax)
+            val safeVal = clampWaWindow(videoRange.start, videoRange.endInclusive, safeMax)
             val span = (safeVal.endInclusive - safeVal.start).coerceAtLeast(0.3f)
             val durStr = String.format(Locale.US, "%.1fs – %.1fs (%.1fs)", safeVal.start, safeVal.endInclusive, span)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("Potong klip (maks 60 dtk)", fontSize = 12.sp, color = StixColors.TextSecondary)
+                Text("Potong klip WA (maks 10 dtk)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
                     durStr,
-                    style = TextStyle(fontSize = 12.sp, color = StixColors.Accent, fontFeatureSettings = "tnum")
+                    style = TextStyle(fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontFeatureSettings = "tnum")
                 )
             }
             RangeSlider(
                 value = safeVal,
                 onValueChange = { onVideoRangeChange(it) },
-                valueRange = 0f..safeMax,
-                colors = SliderDefaults.colors(
-                    thumbColor = StixColors.Accent,
-                    activeTrackColor = StixColors.Accent,
-                    inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                )
+                valueRange = 0f..safeMax
             )
         }
     }
@@ -1216,7 +1219,7 @@ private fun CropToolPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Rasio", fontSize = 12.sp, color = StixColors.TextSecondary, modifier = Modifier.width(46.dp))
+            Text("Rasio", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(46.dp))
             CropRatio.entries.forEach { r ->
                 ExpressiveMorphChip(
                     label = r.label,
@@ -1233,7 +1236,7 @@ private fun CropToolPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Bentuk", fontSize = 12.sp, color = StixColors.TextSecondary, modifier = Modifier.width(46.dp))
+            Text("Bentuk", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(46.dp))
             CropShape.entries.forEach { s ->
                 ExpressiveMorphChip(
                     label = s.label,
@@ -1256,17 +1259,12 @@ private fun CropToolPanel(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Radius", fontSize = 12.sp, color = StixColors.TextSecondary, modifier = Modifier.width(46.dp))
+                Text("Radius", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(46.dp))
                 Slider(
                     value = cornerRadius,
                     onValueChange = onCornerRadiusChange,
                     valueRange = 12f..200f,
-                    modifier = Modifier.weight(1f),
-                    colors = SliderDefaults.colors(
-                        thumbColor = StixColors.Accent,
-                        activeTrackColor = StixColors.Accent,
-                        inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                    )
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
@@ -1289,41 +1287,42 @@ private fun TextToolPanel(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedButton(
+            FilledTonalButton(
                 onClick = onAddText,
                 modifier = Modifier
                     .weight(1f)
-                    .height(42.dp),
+                    .height(44.dp),
                 shape = CircleShape,
-                border = BorderStroke(1.dp, StixColors.Outline),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = StixColors.TextPrimary)
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                )
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Teks", fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
-            OutlinedButton(
+            FilledTonalButton(
                 onClick = onImportFont,
                 modifier = Modifier
                     .weight(1.2f)
-                    .height(42.dp),
-                shape = CircleShape,
-                border = BorderStroke(1.dp, StixColors.Accent.copy(alpha = 0.5f)),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = StixColors.AccentSoft)
+                    .height(44.dp),
+                shape = CircleShape
             ) {
                 Icon(Icons.Rounded.FontDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Impor font", fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
             if (selectedOverlay != null) {
-                IconButton(
+                FilledTonalIconButton(
                     onClick = onDeleteOverlay,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(StixColors.DangerContainer)
+                    modifier = Modifier.size(44.dp),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    )
                 ) {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Hapus teks", tint = StixColors.Danger, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.Delete, contentDescription = "Hapus teks", modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -1353,7 +1352,7 @@ private fun TextToolPanel(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Isi", fontSize = 11.sp, color = StixColors.TextMuted)
+                    Text("Isi", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TEXT_SWATCHES.forEach { c ->
                         ColorDot(
                             colorInt = c,
@@ -1366,8 +1365,8 @@ private fun TextToolPanel(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Tepi", fontSize = 11.sp, color = StixColors.TextMuted)
-                    listOf(0xFF0E1012.toInt(), 0xFFFFFFFF.toInt()).forEach { c ->
+                    Text("Tepi", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    listOf(0xFF101411.toInt(), 0xFFFFFFFF.toInt()).forEach { c ->
                         ColorDot(
                             colorInt = c,
                             selected = selectedOverlay.strokeColor == c,
@@ -1401,36 +1400,43 @@ private fun AudioToolPanel(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedButton(
+            FilledTonalButton(
                 onClick = onPickAudio,
                 modifier = Modifier
                     .weight(1f)
-                    .height(42.dp),
+                    .height(44.dp),
                 shape = CircleShape,
-                border = BorderStroke(1.dp, StixColors.Outline),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = StixColors.TextPrimary)
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                )
             ) {
-                Icon(Icons.Rounded.Audiotrack, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Outlined.AudioFile, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("File", fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
 
-            OutlinedButton(
+            FilledTonalButton(
                 onClick = onToggleRecord,
                 modifier = Modifier
                     .weight(1f)
-                    .height(42.dp),
+                    .height(44.dp),
                 shape = CircleShape,
-                border = BorderStroke(
-                    1.dp,
-                    if (isRecording) StixColors.Danger else StixColors.Outline
-                ),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = if (isRecording) StixColors.Danger else StixColors.TextPrimary
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = if (isRecording) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    contentColor = if (isRecording) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
                 )
             ) {
                 Icon(
-                    if (isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                    if (isRecording) Icons.Rounded.Stop else Icons.Outlined.Mic,
                     contentDescription = null,
                     modifier = Modifier.size(16.dp)
                 )
@@ -1439,14 +1445,12 @@ private fun AudioToolPanel(
             }
 
             if (videoHasAudio) {
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = onUseVideoAudio,
                     modifier = Modifier
                         .weight(1f)
-                        .height(42.dp),
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, StixColors.Accent.copy(alpha = 0.5f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StixColors.AccentSoft)
+                        .height(44.dp),
+                    shape = CircleShape
                 ) {
                     Text("Dari video", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
@@ -1455,7 +1459,7 @@ private fun AudioToolPanel(
 
         if (audioLabel != null && audioDurationSec > 0f) {
             val safeMax = audioDurationSec.coerceAtLeast(0.6f)
-            val safeVal = clampRange(audioRange.start, audioRange.endInclusive, safeMax)
+            val safeVal = clampWaWindow(audioRange.start, audioRange.endInclusive, safeMax)
             val span = (safeVal.endInclusive - safeVal.start).coerceAtLeast(0.3f)
 
             Row(
@@ -1467,31 +1471,41 @@ private fun AudioToolPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    IconButton(
+                    FilledTonalIconButton(
                         onClick = onTogglePlay,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(StixColors.AccentContainer)
+                        modifier = Modifier.size(40.dp),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
                     ) {
                         Icon(
                             if (isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                             contentDescription = "Putar audio",
-                            tint = StixColors.AccentSoft,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                     Column {
-                        Text(audioLabel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = StixColors.TextPrimary)
-                        val spanTxt = String.format(Locale.US, "%.1fs – %.1fs (%.1fs / maks 60s)", safeVal.start, safeVal.endInclusive, span)
+                        Text(
+                            audioLabel,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val spanTxt = String.format(Locale.US, "%.1fs – %.1fs (%.1fs • Opus WA)", safeVal.start, safeVal.endInclusive, span)
                         Text(
                             spanTxt,
-                            style = TextStyle(fontSize = 11.sp, color = StixColors.TextSecondary, fontFeatureSettings = "tnum")
+                            style = TextStyle(fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFeatureSettings = "tnum")
                         )
                     }
                 }
                 IconButton(onClick = onClearAudio) {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Hapus audio", tint = StixColors.TextSecondary, modifier = Modifier.size(18.dp))
+                    Icon(
+                        Icons.Outlined.Delete,
+                        contentDescription = "Hapus audio",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
 
@@ -1499,26 +1513,14 @@ private fun AudioToolPanel(
                 RangeSlider(
                     value = safeVal,
                     onValueChange = onAudioRangeChange,
-                    valueRange = 0f..safeMax,
-                    colors = SliderDefaults.colors(
-                        thumbColor = StixColors.Accent,
-                        activeTrackColor = StixColors.Accent,
-                        inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                    )
-                )
-            }
-            if (span > 10.0f) {
-                Text(
-                    text = "Durasi >10 dtk didukung Stix; WhatsApp merekomendasikan ≤10 dtk untuk stiker bersuara.",
-                    fontSize = 11.sp,
-                    color = StixColors.TextMuted
+                    valueRange = 0f..safeMax
                 )
             }
         } else {
             Text(
-                text = "Tambahkan suara hingga 60 detik dari file audio, rekaman mic, atau suara video.",
+                text = "Pilih bagian hingga 9.8 dtk dari file audio, rekaman mic, atau video (otomatis dikonversi ke Ogg Opus WhatsApp).",
                 fontSize = 12.sp,
-                color = StixColors.TextSecondary
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -1537,7 +1539,7 @@ private fun ColorDot(
             .background(Color(colorInt))
             .border(
                 width = if (selected) 2.5.dp else 1.dp,
-                color = if (selected) StixColors.Accent else StixColors.Outline,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                 shape = CircleShape
             )
             .clickable(onClick = onClick)

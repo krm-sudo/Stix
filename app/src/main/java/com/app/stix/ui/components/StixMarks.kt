@@ -6,7 +6,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,17 +41,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.app.stix.ui.theme.StixColors
 
 /**
- * Signature Stix emblem: peeled emerald sticker with 3 audio waveform bars.
+ * Material You themed Stix emblem: peeled sticker with 3 audio waveform bars.
  */
 @Composable
-fun StixBrandMark(size: Dp = 32.dp, modifier: Modifier = Modifier) {
+fun StixBrandMark(size: Dp = 36.dp, modifier: Modifier = Modifier) {
+    val primary = MaterialTheme.colorScheme.primary
+    val foldColor = MaterialTheme.colorScheme.primaryContainer
+    val barColor = MaterialTheme.colorScheme.onPrimary
+
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
-        val r = w * 0.22f
+        val r = w * 0.24f
         val peel = w * 0.28f
 
         val body = Path().apply {
@@ -67,7 +69,7 @@ fun StixBrandMark(size: Dp = 32.dp, modifier: Modifier = Modifier) {
             quadraticTo(0f, 0f, r, 0f)
             close()
         }
-        drawPath(body, StixColors.Accent)
+        drawPath(body, primary)
 
         val fold = Path().apply {
             moveTo(w - peel, h)
@@ -76,7 +78,7 @@ fun StixBrandMark(size: Dp = 32.dp, modifier: Modifier = Modifier) {
             quadraticTo(w - peel, h - peel, w - peel, h - peel + peel * 0.28f)
             close()
         }
-        drawPath(fold, StixColors.AccentSoft)
+        drawPath(fold, foldColor)
 
         val barW = w * 0.105f
         val barR = CornerRadius(barW / 2f, barW / 2f)
@@ -85,19 +87,19 @@ fun StixBrandMark(size: Dp = 32.dp, modifier: Modifier = Modifier) {
         val gap = w * 0.18f
 
         drawRoundRect(
-            color = StixColors.OnAccent,
+            color = barColor,
             topLeft = Offset(cx - gap - barW / 2f, cy - h * 0.15f),
             size = Size(barW, h * 0.30f),
             cornerRadius = barR
         )
         drawRoundRect(
-            color = StixColors.OnAccent,
+            color = barColor,
             topLeft = Offset(cx - barW / 2f, cy - h * 0.26f),
             size = Size(barW, h * 0.52f),
             cornerRadius = barR
         )
         drawRoundRect(
-            color = StixColors.OnAccent,
+            color = barColor,
             topLeft = Offset(cx + gap - barW / 2f, cy - h * 0.15f),
             size = Size(barW, h * 0.30f),
             cornerRadius = barR
@@ -106,26 +108,35 @@ fun StixBrandMark(size: Dp = 32.dp, modifier: Modifier = Modifier) {
 }
 
 /**
- * 3-bar sound indicator pill for audio stickers (highlights cleanly when playing).
+ * Pixel-style 3-bar sound indicator pill for audio stickers.
  */
 @Composable
 fun SoundWavePill(
     isPlaying: Boolean = false,
+    sizeLabel: String? = null,
     modifier: Modifier = Modifier
 ) {
     val bg by animateColorAsState(
-        targetValue = if (isPlaying) StixColors.Accent else StixColors.Background.copy(alpha = 0.88f),
+        targetValue = if (isPlaying) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f)
+        },
         label = "sound_pill_bg"
     )
-    val barColor by animateColorAsState(
-        targetValue = if (isPlaying) StixColors.OnAccent else StixColors.Accent,
-        label = "sound_pill_bar"
+    val fg by animateColorAsState(
+        targetValue = if (isPlaying) {
+            MaterialTheme.colorScheme.onPrimary
+        } else {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        },
+        label = "sound_pill_fg"
     )
+
     Row(
         modifier = modifier
             .clip(CircleShape)
             .background(bg)
-            .border(1.dp, if (isPlaying) StixColors.Accent else StixColors.Outline, CircleShape)
             .padding(horizontal = 7.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -134,25 +145,37 @@ fun SoundWavePill(
             Modifier
                 .size(width = 2.dp, height = if (isPlaying) 9.dp else 6.dp)
                 .clip(CircleShape)
-                .background(barColor)
+                .background(fg)
         )
         Box(
             Modifier
                 .size(width = 2.dp, height = 11.dp)
                 .clip(CircleShape)
-                .background(barColor)
+                .background(fg)
         )
         Box(
             Modifier
                 .size(width = 2.dp, height = if (isPlaying) 9.dp else 6.dp)
                 .clip(CircleShape)
-                .background(barColor)
+                .background(fg)
         )
+        if (!sizeLabel.isNullOrBlank()) {
+            Spacer(Modifier.width(3.dp))
+            Text(
+                text = sizeLabel,
+                style = TextStyle(
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = fg,
+                    fontFeatureSettings = "tnum"
+                )
+            )
+        }
     }
 }
 
 /**
- * Material 3 Expressive semantic pill badge.
+ * Material You tonal pill badge.
  */
 @Composable
 fun ExpressiveBadge(
@@ -164,19 +187,19 @@ fun ExpressiveBadge(
 ) {
     Row(
         modifier = modifier
-            .height(26.dp)
+            .height(28.dp)
             .clip(CircleShape)
             .background(containerColor)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = contentColor,
-                modifier = Modifier.size(13.dp)
+                modifier = Modifier.size(14.dp)
             )
         }
         Text(
@@ -192,14 +215,16 @@ fun ExpressiveBadge(
 }
 
 /**
- * Material 3 Expressive shape-morphing choice chip (squircle unselected -> full pill selected).
+ * Google Pixel Material 3 Expressive shape-morphing chip (squircle unselected -> full pill selected)
+ * with dual-state icon support.
  */
 @Composable
 fun ExpressiveMorphChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
-    icon: ImageVector? = null,
+    selectedIcon: ImageVector? = null,
+    unselectedIcon: ImageVector? = selectedIcon,
     modifier: Modifier = Modifier
 ) {
     val corner by animateDpAsState(
@@ -208,35 +233,39 @@ fun ExpressiveMorphChip(
         label = "chip_corner"
     )
     val bg by animateColorAsState(
-        targetValue = if (selected) StixColors.AccentContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
         label = "chip_bg"
     )
     val fg by animateColorAsState(
-        targetValue = if (selected) StixColors.AccentSoft else MaterialTheme.colorScheme.onSurfaceVariant,
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
         label = "chip_fg"
     )
-    val border by animateColorAsState(
-        targetValue = if (selected) StixColors.Accent.copy(alpha = 0.6f) else Color.Transparent,
-        label = "chip_border"
-    )
+    val activeIcon = if (selected) selectedIcon else unselectedIcon
 
     Row(
         modifier = modifier
-            .height(38.dp)
+            .height(40.dp)
             .clip(RoundedCornerShape(corner))
             .background(bg)
-            .border(1.dp, border, RoundedCornerShape(corner))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
-        if (icon != null) {
+        if (activeIcon != null) {
             Icon(
-                imageVector = icon,
+                imageVector = activeIcon,
                 contentDescription = null,
                 tint = fg,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(18.dp)
             )
             Spacer(Modifier.width(6.dp))
         }
@@ -251,7 +280,7 @@ fun ExpressiveMorphChip(
 }
 
 /**
- * Expressive live progress modal overlay while encoding animated stickers or audio.
+ * Pixel-style live progress card while encoding stickers/audio.
  */
 @Composable
 fun SaveProgressCard(
@@ -277,14 +306,14 @@ fun SaveProgressCard(
                 Text(
                     text = "Menyimpan stiker",
                     style = MaterialTheme.typography.titleMedium,
-                    color = StixColors.TextPrimary
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
                     text = "${(progress.coerceIn(0f, 1f) * 100).toInt()}%",
                     style = TextStyle(
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
-                        color = StixColors.Accent,
+                        color = MaterialTheme.colorScheme.primary,
                         fontFeatureSettings = "tnum"
                     )
                 )
@@ -295,14 +324,14 @@ fun SaveProgressCard(
                     .fillMaxWidth()
                     .height(8.dp)
                     .clip(CircleShape),
-                color = StixColors.Accent,
+                color = MaterialTheme.colorScheme.primary,
                 trackColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                 strokeCap = StrokeCap.Round
             )
             Text(
                 text = stageLabel,
                 style = MaterialTheme.typography.bodyMedium,
-                color = StixColors.TextSecondary
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

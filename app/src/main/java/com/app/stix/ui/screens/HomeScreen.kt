@@ -1,12 +1,12 @@
 package com.app.stix.ui.screens
 
+import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -30,19 +29,28 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Collections
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,11 +63,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,13 +79,16 @@ import com.app.stix.data.StickerRepository
 import com.app.stix.ui.components.ExpressiveBadge
 import com.app.stix.ui.components.ExpressiveMorphChip
 import com.app.stix.ui.components.StixBrandMark
-import com.app.stix.ui.theme.StixColors
 
-private enum class HomeFilter(val label: String) {
-    ALL("Semua"),
-    PHOTO("Foto"),
-    VIDEO("Video"),
-    AUDIO("Audio")
+private enum class HomeFilter(
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+) {
+    ALL("Semua", Icons.Rounded.Collections, Icons.Outlined.Collections),
+    PHOTO("Foto", Icons.Rounded.PhotoLibrary, Icons.Outlined.PhotoLibrary),
+    VIDEO("Video", Icons.Rounded.SmartDisplay, Icons.Outlined.SmartDisplay),
+    AUDIO("Audio", Icons.Rounded.GraphicEq, Icons.Outlined.GraphicEq)
 }
 
 @Composable
@@ -87,6 +96,8 @@ fun HomeScreen(
     packs: List<StickerPack>,
     whitelistedIds: Set<String>,
     repository: StickerRepository,
+    useDynamicColor: Boolean,
+    onToggleDynamicColor: () -> Unit,
     onCreatePack: (name: String, author: String, mode: PackMode, isAnimated: Boolean) -> Unit,
     onOpenPack: (StickerPack) -> Unit
 ) {
@@ -103,13 +114,13 @@ fun HomeScreen(
     }
 
     Scaffold(
-        containerColor = StixColors.Background,
+        containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(top = 16.dp, bottom = 8.dp)
+                    .padding(top = 18.dp, bottom = 10.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -122,27 +133,46 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        StixBrandMark(size = 34.dp)
+                        StixBrandMark(size = 38.dp)
                         Column {
                             Text(
                                 text = "Stix",
-                                style = MaterialTheme.typography.headlineMedium
+                                style = MaterialTheme.typography.headlineLarge,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Studio stiker WhatsApp",
-                                fontSize = 12.sp,
-                                color = StixColors.TextSecondary
+                                text = "${packs.size} pack stiker WhatsApp",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
-                    ExpressiveBadge(
-                        text = "${packs.size} pack",
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = StixColors.TextPrimary
-                    )
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        FilledTonalIconButton(
+                            onClick = onToggleDynamicColor,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = if (useDynamicColor) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                contentColor = if (useDynamicColor) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        ) {
+                            Icon(
+                                imageVector = if (useDynamicColor) Icons.Rounded.Palette else Icons.Outlined.Palette,
+                                contentDescription = if (useDynamicColor) "Material You Aktif" else "Tema Stix Mint"
+                            )
+                        }
+                    }
                 }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(16.dp))
 
                 Row(
                     modifier = Modifier
@@ -152,54 +182,37 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     HomeFilter.entries.forEach { f ->
-                        val icon = when (f) {
-                            HomeFilter.ALL -> null
-                            HomeFilter.PHOTO -> Icons.Rounded.Image
-                            HomeFilter.VIDEO -> Icons.Rounded.Videocam
-                            HomeFilter.AUDIO -> Icons.Rounded.GraphicEq
-                        }
                         ExpressiveMorphChip(
                             label = f.label,
                             selected = activeFilter == f,
-                            icon = icon,
+                            selectedIcon = f.selectedIcon,
+                            unselectedIcon = f.unselectedIcon,
                             onClick = { activeFilter = f }
                         )
                     }
                 }
             }
         },
-        bottomBar = {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(StixColors.Background)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 14.dp)
-            ) {
-                Button(
-                    onClick = { showCreateDialog = true },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = StixColors.Accent,
-                        contentColor = StixColors.OnAccent
-                    )
-                ) {
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = { showCreateDialog = true },
+                shape = RoundedCornerShape(20.dp),
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                icon = {
                     Icon(
                         imageVector = Icons.Rounded.Add,
                         contentDescription = null,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(22.dp)
                     )
-                    Spacer(Modifier.width(8.dp))
+                },
+                text = {
                     Text(
-                        text = "Buat pack baru",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = StixColors.OnAccent
+                        text = "Buat pack",
+                        style = MaterialTheme.typography.labelLarge
                     )
                 }
-            }
+            )
         }
     ) { innerPadding ->
         if (filteredPacks.isEmpty()) {
@@ -207,29 +220,39 @@ fun HomeScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .padding(horizontal = 28.dp),
+                    .padding(horizontal = 24.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Surface(
-                    shape = RoundedCornerShape(28.dp),
+                    shape = RoundedCornerShape(32.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 32.dp),
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 34.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        StixBrandMark(size = 56.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(68.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            StixBrandMark(size = 42.dp)
+                        }
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = if (packs.isEmpty()) "Belum ada pack stiker" else "Belum ada pack di kategori ${activeFilter.label}",
+                            text = if (packs.isEmpty()) "Belum ada pack stiker" else "Kosong di kategori ${activeFilter.label}",
                             style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
                             textAlign = TextAlign.Center
                         )
                         Text(
-                            text = "Pilih jenis pack Foto, Video, atau Audio hingga 60 detik, lalu mulai kreasikan stikermu langsung ke WhatsApp.",
+                            text = "Tekan tombol Buat pack untuk bikin stiker Foto, Video, atau Audio Opus native WhatsApp.",
                             style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
                         )
                     }
@@ -240,11 +263,11 @@ fun HomeScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 items(filteredPacks, key = { it.identifier }) { pack ->
-                    ExpressivePackCard(
+                    PixelPackCard(
                         pack = pack,
                         isWhitelisted = whitelistedIds.contains(pack.identifier),
                         repository = repository,
@@ -267,7 +290,7 @@ fun HomeScreen(
 }
 
 @Composable
-private fun ExpressivePackCard(
+private fun PixelPackCard(
     pack: StickerPack,
     isWhitelisted: Boolean,
     repository: StickerRepository,
@@ -287,18 +310,18 @@ private fun ExpressivePackCard(
 
     val (modeBg, modeFg, modeIcon) = when (pack.packMode) {
         PackMode.PHOTO -> Triple(
-            MaterialTheme.colorScheme.surfaceContainerHigh,
-            StixColors.TextPrimary,
-            Icons.Rounded.Image
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer,
+            Icons.Rounded.PhotoLibrary
         )
         PackMode.VIDEO -> Triple(
-            StixColors.VideoContainer,
-            StixColors.VideoAccent,
-            Icons.Rounded.Videocam
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer,
+            Icons.Rounded.SmartDisplay
         )
         PackMode.AUDIO -> Triple(
-            StixColors.AudioContainer,
-            StixColors.AudioAccent,
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer,
             Icons.Rounded.GraphicEq
         )
     }
@@ -306,14 +329,14 @@ private fun ExpressivePackCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(26.dp))
+            .clip(RoundedCornerShape(28.dp))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -338,7 +361,7 @@ private fun ExpressivePackCard(
 
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -347,6 +370,7 @@ private fun ExpressivePackCard(
                         Text(
                             text = pack.name,
                             style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
@@ -354,30 +378,37 @@ private fun ExpressivePackCard(
                         if (isWhitelisted) {
                             Icon(
                                 imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = "Terpasang di WhatsApp",
-                                tint = StixColors.Accent,
-                                modifier = Modifier.size(16.dp)
+                                contentDescription = "Aktif di WhatsApp",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                     Text(
                         text = pack.publisher,
                         fontSize = 13.sp,
-                        color = StixColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = StixColors.TextMuted,
-                    modifier = Modifier.size(22.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
 
-            // Semantic tags row
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -391,18 +422,18 @@ private fun ExpressivePackCard(
                 if (pack.soundCount > 0) {
                     ExpressiveBadge(
                         text = "${pack.soundCount} suara",
-                        containerColor = StixColors.AccentContainer,
-                        contentColor = StixColors.AccentSoft
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        icon = Icons.Rounded.GraphicEq
                     )
                 }
                 ExpressiveBadge(
                     text = "${pack.stickers.size}/30",
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    contentColor = StixColors.TextSecondary
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
-            // 4-sticker preview strip
             if (pack.stickers.isNotEmpty()) {
                 val previewItems = remember(pack.stickers) { pack.stickers.take(4) }
                 Row(
@@ -423,8 +454,8 @@ private fun ExpressivePackCard(
                             modifier = Modifier
                                 .weight(1f)
                                 .aspectRatio(1f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                 .padding(6.dp)
                         ) {
                             Image(
@@ -437,16 +468,16 @@ private fun ExpressivePackCard(
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.BottomEnd)
-                                        .size(16.dp)
+                                        .size(18.dp)
                                         .clip(CircleShape)
-                                        .background(StixColors.Accent),
+                                        .background(MaterialTheme.colorScheme.primary),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.GraphicEq,
                                         contentDescription = null,
-                                        tint = StixColors.OnAccent,
-                                        modifier = Modifier.size(10.dp)
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(11.dp)
                                     )
                                 }
                             }
@@ -457,8 +488,8 @@ private fun ExpressivePackCard(
                             modifier = Modifier
                                 .weight(1f)
                                 .aspectRatio(1f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.5f))
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f))
                         )
                     }
                 }
@@ -477,24 +508,15 @@ private fun CreatePackDialog(
     var selectedMode by remember { mutableStateOf(PackMode.PHOTO) }
     var audioUsesVideo by remember { mutableStateOf(false) }
 
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = StixColors.Accent,
-        unfocusedBorderColor = StixColors.Outline,
-        focusedTextColor = StixColors.TextPrimary,
-        unfocusedTextColor = StixColors.TextPrimary,
-        focusedLabelColor = StixColors.Accent,
-        unfocusedLabelColor = StixColors.TextSecondary,
-        cursorColor = StixColors.Accent
-    )
-
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(32.dp),
         title = {
             Text(
                 text = "Buat pack stiker",
-                style = MaterialTheme.typography.titleLarge
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface
             )
         },
         text = {
@@ -504,8 +526,7 @@ private fun CreatePackDialog(
                     onValueChange = { if (it.length <= 40) packName = it },
                     label = { Text("Nama pack") },
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = fieldColors,
+                    shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -513,36 +534,38 @@ private fun CreatePackDialog(
                     onValueChange = { if (it.length <= 40) authorName = it },
                     label = { Text("Nama author") },
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = fieldColors,
+                    shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 Text(
-                    text = "Pilih jenis pack",
+                    text = "Jenis pack",
                     style = MaterialTheme.typography.labelMedium,
-                    color = StixColors.TextSecondary
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PackModeOptionCard(
                         title = "Stiker Foto",
                         subtitle = "Gambar statis tajam, bisa tambah teks & suara opsional",
-                        icon = Icons.Rounded.Image,
+                        selectedIcon = Icons.Rounded.PhotoLibrary,
+                        unselectedIcon = Icons.Outlined.PhotoLibrary,
                         selected = selectedMode == PackMode.PHOTO,
                         onClick = { selectedMode = PackMode.PHOTO }
                     )
                     PackModeOptionCard(
                         title = "Stiker Video / GIF",
-                        subtitle = "Klip animasi hingga 60 dtk, suara video otomatis ikut",
-                        icon = Icons.Rounded.Videocam,
+                        subtitle = "Klip animasi dari video panjang, suara video otomatis ikut",
+                        selectedIcon = Icons.Rounded.SmartDisplay,
+                        unselectedIcon = Icons.Outlined.SmartDisplay,
                         selected = selectedMode == PackMode.VIDEO,
                         onClick = { selectedMode = PackMode.VIDEO }
                     )
                     PackModeOptionCard(
                         title = "Stiker Audio",
-                        subtitle = "Fokus stiker bersuara hingga 60 dtk (file / rekam / video)",
-                        icon = Icons.Rounded.GraphicEq,
+                        subtitle = "Format Ogg Opus native WhatsApp (anti ditolak, super ringan)",
+                        selectedIcon = Icons.Rounded.GraphicEq,
+                        unselectedIcon = Icons.Outlined.GraphicEq,
                         selected = selectedMode == PackMode.AUDIO,
                         onClick = { selectedMode = PackMode.AUDIO }
                     )
@@ -581,10 +604,8 @@ private fun CreatePackDialog(
                 enabled = valid,
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = StixColors.Accent,
-                    contentColor = StixColors.OnAccent,
-                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    disabledContentColor = StixColors.TextMuted
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
                 )
             ) {
                 Text("Lanjut edit", fontWeight = FontWeight.SemiBold)
@@ -592,7 +613,7 @@ private fun CreatePackDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Batal", color = StixColors.TextSecondary)
+                Text("Batal")
             }
         }
     )
@@ -602,22 +623,31 @@ private fun CreatePackDialog(
 private fun PackModeOptionCard(
     title: String,
     subtitle: String,
-    icon: ImageVector,
+    selectedIcon: ImageVector,
+    unselectedIcon: ImageVector,
     selected: Boolean,
     onClick: () -> Unit
 ) {
     val corner by animateDpAsState(
-        targetValue = if (selected) 20.dp else 14.dp,
+        targetValue = if (selected) 22.dp else 16.dp,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
         label = "mode_card_corner"
     )
     val bg by animateColorAsState(
-        targetValue = if (selected) StixColors.AccentContainer else MaterialTheme.colorScheme.surfaceContainer,
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
+        },
         label = "mode_card_bg"
     )
-    val borderColor by animateColorAsState(
-        targetValue = if (selected) StixColors.Accent else Color.Transparent,
-        label = "mode_card_border"
+    val fg by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        label = "mode_card_fg"
     )
 
     Row(
@@ -625,38 +655,39 @@ private fun PackModeOptionCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(corner))
             .background(bg)
-            .border(1.5.dp, borderColor, RoundedCornerShape(corner))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(if (selected) StixColors.Accent else MaterialTheme.colorScheme.surfaceContainerHighest),
+                .size(38.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(
+                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = icon,
+                imageVector = if (selected) selectedIcon else unselectedIcon,
                 contentDescription = null,
-                tint = if (selected) StixColors.OnAccent else StixColors.TextSecondary,
-                modifier = Modifier.size(18.dp)
+                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
             )
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = if (selected) StixColors.AccentSoft else StixColors.TextPrimary
+                color = fg
             )
             Text(
                 text = subtitle,
                 fontSize = 11.sp,
                 lineHeight = 14.sp,
-                color = if (selected) StixColors.AccentSoft.copy(alpha = 0.8f) else StixColors.TextSecondary
+                color = fg.copy(alpha = 0.78f)
             )
         }
     }

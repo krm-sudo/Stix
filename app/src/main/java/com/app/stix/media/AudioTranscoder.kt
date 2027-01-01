@@ -8,21 +8,29 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
+import android.os.Build
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Fast Pure-Android audio extractor & transcoder for WhatsApp Native Sticker Sounds.
- * Supports up to 60 seconds with adaptive bitrate (48k/32k/24k) and guaranteed EOS termination.
+ * Pure-Android WhatsApp-compliant sticker audio transcoder.
+ *
+ * Official WhatsApp Android / iOS Sticker Sound rules:
+ * 1. Primary format: Ogg Opus (.opus, 48 kHz mono, 24-32 kbps) -> zero edit-list issues, ~40 KB for 10s.
+ * 2. Fallback format: AAC-LC (.m4a) with MP4 `edts` (edit list) atom stripped in pure Kotlin.
+ * 3. Hard validator limits: <= 10.0 seconds (clamped to 9.8s) and <= 256 KB (target <= 245 KB).
  */
 object AudioTranscoder {
-    const val MAX_SOUND_MS = 60_000L
+    const val MAX_SOUND_MS = 9_800L
+    const val MAX_SOUND_BYTES = 248 * 1024 // Safe margin under WhatsApp 256 KB hard limit
     private const val TIMEOUT_US = 2_000L
-    private const val MAX_TRANSCODE_WALL_MS = 25_000L
+    private const val MAX_TRANSCODE_WALL_MS = 20_000L
 
     data class TranscodeResult(
         val success: Boolean,
+        val fileName: String? = null,
         val sizeBytes: Int = 0,
         val error: String? = null
     )
@@ -61,24 +69,76 @@ object AudioTranscoder {
         }
     }
 
-    fun transcodeToStickerM4a(
+    /**
+     * Transcodes the selected audio window (clamped <= 9.8s, <= 248 KB) into packDir:
+     * tries Ogg Opus (.opus) first on Android 10+, then falls back to edit-list-free .m4a.
+     */
+    fun transcodeToWhatsAppSound(
         context: Context,
         sourceUri: Uri,
         startMs: Long,
         endMs: Long,
-        outFile: File
+        packDir: File,
+        baseId: String
     ): TranscodeResult {
         val clipDurMs = (endMs - startMs).coerceIn(300L, MAX_SOUND_MS)
         val clampedStartUs = startMs.coerceAtLeast(0L) * 1000L
         val clampedEndUs = clampedStartUs + clipDurMs * 1000L
 
-        // Adaptive bitrate so longer clips (up to 60s) stay compact and fast
-        val targetBitrate = when {
-            clipDurMs <= 10_000L -> 48_000
-            clipDurMs <= 25_000L -> 32_000
-            else -> 24_000
+        // 1. Try native Ogg Opus (.opus) first on Android 10+ (API 29+) — WhatsApp's #1 recommended format
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val opusName = "$baseId.opus"
+            val opusFile = File(packDir, opusName)
+            val opusRes = encodeAudioStream(
+                context = context,
+                sourceUri = sourceUri,
+                clampedStartUs = clampedStartUs,
+                clampedEndUs = clampedEndUs,
+                outFile = opusFile,
+                useOpus = true,
+                bitrate = 32_000
+            )
+            if (opusRes.success && opusFile.exists() && isValidOggOpus(opusFile)) {
+                return opusRes.copy(fileName = opusName)
+            }
+            opusFile.delete()
         }
 
+        // 2. Fallback: AAC-LC (.m4a) with MP4 `edts` edit-list atom stripped
+        val m4aName = "$baseId.m4a"
+        val m4aFile = File(packDir, m4aName)
+        for (bitrate in listOf(40_000, 28_000, 20_000)) {
+            val m4aRes = encodeAudioStream(
+                context = context,
+                sourceUri = sourceUri,
+                clampedStartUs = clampedStartUs,
+                clampedEndUs = clampedEndUs,
+                outFile = m4aFile,
+                useOpus = false,
+                bitrate = bitrate
+            )
+            if (m4aRes.success && m4aFile.exists()) {
+                val strippedOk = stripMp4EditListInPlace(m4aFile)
+                val finalSize = m4aFile.length().toInt()
+                if (strippedOk && finalSize in 300..MAX_SOUND_BYTES) {
+                    return TranscodeResult(true, m4aName, finalSize)
+                }
+            }
+            m4aFile.delete()
+        }
+
+        return TranscodeResult(false, null, 0, "Gagal mengompres audio ke format WhatsApp (<=10 dtk, <=256 KB)")
+    }
+
+    private fun encodeAudioStream(
+        context: Context,
+        sourceUri: Uri,
+        clampedStartUs: Long,
+        clampedEndUs: Long,
+        outFile: File,
+        useOpus: Boolean,
+        bitrate: Int
+    ): TranscodeResult {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var encoder: MediaCodec? = null
@@ -98,15 +158,15 @@ object AudioTranscoder {
                 }
             }
             if (audioTrackIndex < 0 || inputFormat == null) {
-                return TranscodeResult(false, 0, "Track audio tidak ditemukan")
+                return TranscodeResult(false, null, 0, "Track audio tidak ditemukan")
             }
 
             extractor.selectTrack(audioTrackIndex)
             extractor.seekTo(clampedStartUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
 
             val inMime = inputFormat.getString(MediaFormat.KEY_MIME)
-                ?: return TranscodeResult(false, 0, "Format audio tidak didukung")
-            val inSampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8000, 48000)
+                ?: return TranscodeResult(false, null, 0, "Format audio tidak didukung")
+            val inSampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8000, 96000)
             val inChannels = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
 
             decoder = MediaCodec.createDecoderByType(inMime).apply {
@@ -114,18 +174,27 @@ object AudioTranscoder {
                 start()
             }
 
-            val encFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, inSampleRate, 1).apply {
-                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate)
+            val outSampleRate = if (useOpus) 48_000 else inSampleRate.coerceIn(16_000, 48_000)
+            val outMime = if (useOpus) MediaFormat.MIMETYPE_AUDIO_OPUS else MediaFormat.MIMETYPE_AUDIO_AAC
+            val encFormat = MediaFormat.createAudioFormat(outMime, outSampleRate, 1).apply {
+                if (!useOpus) {
+                    setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                }
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
             }
-            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
+            encoder = MediaCodec.createEncoderByType(outMime).apply {
                 configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 start()
             }
 
             if (outFile.exists()) outFile.delete()
-            muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val muxerFmt = if (useOpus && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG
+            } else {
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+            }
+            muxer = MediaMuxer(outFile.absolutePath, muxerFmt)
             var muxerTrackIndex = -1
             var muxerStarted = false
 
@@ -135,12 +204,12 @@ object AudioTranscoder {
             var decoderDone = false
             var eosSentToEncoder = false
             var encoderDone = false
-            var totalMonoSamples = 0L
+            var totalOutSamples = 0L
             val startedWall = System.currentTimeMillis()
 
             while (!encoderDone) {
                 if (System.currentTimeMillis() - startedWall > MAX_TRANSCODE_WALL_MS) {
-                    return TranscodeResult(false, 0, "Proses audio melebihi batas waktu")
+                    return TranscodeResult(false, null, 0, "Proses audio melebihi batas waktu")
                 }
 
                 // 1. Feed extractor -> decoder
@@ -160,25 +229,30 @@ object AudioTranscoder {
                     }
                 }
 
-                // 2. Drain decoder -> mono PCM -> feed encoder
+                // 2. Drain decoder -> mono PCM (+ resample if needed) -> feed encoder
                 if (!decoderDone) {
                     val outIdx = decoder.dequeueOutputBuffer(decInfo, TIMEOUT_US)
                     if (outIdx >= 0) {
                         val decBuf = decoder.getOutputBuffer(outIdx)!!
                         val isEos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         if (decInfo.size > 0 && decInfo.presentationTimeUs >= clampedStartUs) {
-                            val monoBytes = downmixToMono(decBuf, decInfo.offset, decInfo.size, inChannels)
+                            val mono = downmixToMono(decBuf, decInfo.offset, decInfo.size, inChannels)
+                            val pcm = if (inSampleRate != outSampleRate) {
+                                resampleMonoPcm16(mono, inSampleRate, outSampleRate)
+                            } else {
+                                mono
+                            }
                             var offset = 0
-                            while (offset < monoBytes.size) {
+                            while (offset < pcm.size) {
                                 val encInIdx = encoder.dequeueInputBuffer(TIMEOUT_US)
                                 if (encInIdx >= 0) {
                                     val encInBuf = encoder.getInputBuffer(encInIdx)!!
                                     encInBuf.clear()
-                                    val chunk = minOf(encInBuf.remaining(), monoBytes.size - offset)
-                                    encInBuf.put(monoBytes, offset, chunk)
-                                    val ptsUs = (totalMonoSamples * 1_000_000L) / inSampleRate
+                                    val chunk = minOf(encInBuf.remaining(), pcm.size - offset)
+                                    encInBuf.put(pcm, offset, chunk)
+                                    val ptsUs = (totalOutSamples * 1_000_000L) / outSampleRate
                                     encoder.queueInputBuffer(encInIdx, 0, chunk, ptsUs, 0)
-                                    totalMonoSamples += chunk / 2
+                                    totalOutSamples += chunk / 2
                                     offset += chunk
                                 } else {
                                     drainEncoder(encoder, encInfo, muxer, { fmt ->
@@ -192,17 +266,15 @@ object AudioTranscoder {
                             }
                         }
                         decoder.releaseOutputBuffer(outIdx, false)
-                        if (isEos) {
-                            decoderDone = true
-                        }
+                        if (isEos) decoderDone = true
                     }
                 }
 
-                // 3. Guaranteed EOS delivery to encoder (retries if input buffer was temporarily busy)
+                // 3. Guaranteed EOS delivery to encoder
                 if (decoderDone && !eosSentToEncoder) {
                     val encInIdx = encoder.dequeueInputBuffer(TIMEOUT_US)
                     if (encInIdx >= 0) {
-                        val ptsUs = (totalMonoSamples * 1_000_000L) / inSampleRate
+                        val ptsUs = (totalOutSamples * 1_000_000L) / outSampleRate
                         encoder.queueInputBuffer(encInIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                         eosSentToEncoder = true
                     }
@@ -223,15 +295,15 @@ object AudioTranscoder {
                 muxer.stop()
             }
             val size = if (outFile.exists()) outFile.length().toInt() else 0
-            if (size >= 400) {
-                TranscodeResult(true, size)
+            if (size in 300..MAX_SOUND_BYTES) {
+                TranscodeResult(true, outFile.name, size)
             } else {
                 outFile.delete()
-                TranscodeResult(false, 0, "File audio hasil kompresi kosong")
+                TranscodeResult(false, null, size, "Ukuran audio melewati batas 256 KB")
             }
         } catch (e: Exception) {
             outFile.delete()
-            TranscodeResult(false, 0, e.message ?: "Gagal mengompres audio")
+            TranscodeResult(false, null, 0, e.message ?: "Gagal mengompres audio")
         } finally {
             try { decoder?.stop(); decoder?.release() } catch (_: Exception) {}
             try { encoder?.stop(); encoder?.release() } catch (_: Exception) {}
@@ -289,5 +361,161 @@ object AudioTranscoder {
             outBb.putShort((sum / channels).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
         }
         return out
+    }
+
+    private fun resampleMonoPcm16(input: ByteArray, inRate: Int, outRate: Int): ByteArray {
+        val inSamples = input.size / 2
+        if (inSamples <= 1 || inRate == outRate) return input
+        val outSamples = ((inSamples.toLong() * outRate) / inRate).toInt().coerceAtLeast(1)
+        val out = ByteArray(outSamples * 2)
+        val inBb = ByteBuffer.wrap(input).order(ByteOrder.LITTLE_ENDIAN)
+        val outBb = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+        val ratio = inRate.toDouble() / outRate.toDouble()
+        for (i in 0 until outSamples) {
+            val pos = i * ratio
+            val idx0 = pos.toInt().coerceIn(0, inSamples - 1)
+            val idx1 = (idx0 + 1).coerceIn(0, inSamples - 1)
+            val frac = pos - idx0
+            val s0 = inBb.getShort(idx0 * 2).toInt()
+            val s1 = inBb.getShort(idx1 * 2).toInt()
+            val interp = (s0 + (s1 - s0) * frac).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            outBb.putShort(interp.toShort())
+        }
+        return out
+    }
+
+    private fun isValidOggOpus(file: File): Boolean {
+        if (file.length() < 32 || file.length() > MAX_SOUND_BYTES) return false
+        return try {
+            val header = ByteArray(4)
+            file.inputStream().use { it.read(header) }
+            header[0] == 'O'.code.toByte() &&
+                header[1] == 'g'.code.toByte() &&
+                header[2] == 'g'.code.toByte() &&
+                header[3] == 'S'.code.toByte()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Pure-Kotlin MP4 `edts` (edit list) atom stripper for WhatsApp Android compatibility.
+     * Drops any `edts` box inside `moov -> trak`, updates parent container sizes, and shifts
+     * `stco`/`co64` offsets if `moov` appears before `mdat`.
+     */
+    private fun stripMp4EditListInPlace(file: File): Boolean {
+        return try {
+            val data = file.readBytes()
+            val topBoxes = parseBoxes(data, 0, data.size)
+            val moovIdx = topBoxes.indexOfFirst { it.type == "moov" }
+            val mdatIdx = topBoxes.indexOfFirst { it.type == "mdat" }
+            if (moovIdx < 0) return true
+
+            val moovBox = topBoxes[moovIdx]
+            val rebuiltMoov = rebuildBoxWithoutEdts(data, moovBox.start, moovBox.size)
+            val delta = rebuiltMoov.size - moovBox.size
+            if (delta == 0) return true // Already has no edts
+
+            // If moov preceded mdat, shift chunk offsets inside stco/co64 by delta
+            val finalMoov = if (mdatIdx >= 0 && moovIdx < mdatIdx) {
+                adjustChunkOffsets(rebuiltMoov, delta)
+            } else {
+                rebuiltMoov
+            }
+
+            val out = ByteArrayOutputStream(data.size + delta)
+            for ((idx, box) in topBoxes.withIndex()) {
+                if (idx == moovIdx) {
+                    out.write(finalMoov)
+                } else {
+                    out.write(data, box.start, box.size)
+                }
+            }
+            file.writeBytes(out.toByteArray())
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private data class Mp4Box(val type: String, val start: Int, val size: Int)
+
+    private fun parseBoxes(data: ByteArray, offset: Int, length: Int): List<Mp4Box> {
+        val boxes = ArrayList<Mp4Box>()
+        var pos = offset
+        val end = offset + length
+        while (pos + 8 <= end) {
+            val size = readBe32(data, pos)
+            if (size < 8 || pos + size > end) break
+            val type = String(data, pos + 4, 4, Charsets.US_ASCII)
+            boxes.add(Mp4Box(type, pos, size))
+            pos += size
+        }
+        return boxes
+    }
+
+    private fun rebuildBoxWithoutEdts(data: ByteArray, start: Int, size: Int): ByteArray {
+        val type = String(data, start + 4, 4, Charsets.US_ASCII)
+        val children = parseBoxes(data, start + 8, size - 8)
+        val out = ByteArrayOutputStream(size)
+        out.write(ByteArray(4)) // placeholder size
+        out.write(type.toByteArray(Charsets.US_ASCII))
+        for (child in children) {
+            when (child.type) {
+                "edts" -> Unit // Strip edit list atom
+                "trak" -> out.write(rebuildBoxWithoutEdts(data, child.start, child.size))
+                else -> out.write(data, child.start, child.size)
+            }
+        }
+        val bytes = out.toByteArray()
+        writeBe32(bytes, 0, bytes.size)
+        return bytes
+    }
+
+    private fun adjustChunkOffsets(moovBytes: ByteArray, delta: Int): ByteArray {
+        val copy = moovBytes.copyOf()
+        fun walk(offset: Int, length: Int) {
+            for (box in parseBoxes(copy, offset, length)) {
+                when (box.type) {
+                    "trak", "mdia", "minf", "stbl" -> walk(box.start + 8, box.size - 8)
+                    "stco" -> {
+                        if (box.size >= 16) {
+                            val count = readBe32(copy, box.start + 12)
+                            var p = box.start + 16
+                            for (i in 0 until count) {
+                                if (p + 4 > box.start + box.size) break
+                                val oldOff = readBe32(copy, p)
+                                writeBe32(copy, p, oldOff + delta)
+                                p += 4
+                            }
+                        }
+                    }
+                    "co64" -> {
+                        if (box.size >= 16) {
+                            val count = readBe32(copy, box.start + 12)
+                            var p = box.start + 16
+                            for (i in 0 until count) {
+                                if (p + 8 > box.start + box.size) break
+                                val oldOff = ByteBuffer.wrap(copy, p, 8).order(ByteOrder.BIG_ENDIAN).long
+                                ByteBuffer.wrap(copy, p, 8).order(ByteOrder.BIG_ENDIAN).putLong(oldOff + delta)
+                                p += 8
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        walk(8, copy.size - 8)
+        return copy
+    }
+
+    private fun readBe32(buf: ByteArray, offset: Int): Int =
+        ByteBuffer.wrap(buf, offset, 4).order(ByteOrder.BIG_ENDIAN).int
+
+    private fun writeBe32(buf: ByteArray, offset: Int, value: Int) {
+        buf[offset] = ((value ushr 24) and 0xFF).toByte()
+        buf[offset + 1] = ((value ushr 16) and 0xFF).toByte()
+        buf[offset + 2] = ((value ushr 8) and 0xFF).toByte()
+        buf[offset + 3] = (value and 0xFF).toByte()
     }
 }

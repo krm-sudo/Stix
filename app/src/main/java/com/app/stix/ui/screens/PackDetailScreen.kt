@@ -1,7 +1,6 @@
 package com.app.stix.ui.screens
 
 import android.media.MediaPlayer
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,23 +27,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -58,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -74,7 +74,6 @@ import com.app.stix.data.StickerPack
 import com.app.stix.data.StickerRepository
 import com.app.stix.ui.components.ExpressiveBadge
 import com.app.stix.ui.components.SoundWavePill
-import com.app.stix.ui.theme.StixColors
 
 @Composable
 fun PackDetailScreen(
@@ -142,40 +141,57 @@ fun PackDetailScreen(
     }
 
     Scaffold(
-        containerColor = StixColors.Background,
+        containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                IconButton(onClick = onBack) {
+                FilledTonalIconButton(
+                    onClick = onBack,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    )
+                ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Kembali",
-                        tint = StixColors.TextPrimary
+                        contentDescription = "Kembali"
                     )
                 }
                 Text(
                     text = "Detail pack",
                     style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(onClick = { showEditMeta = true }) {
+                FilledTonalIconButton(
+                    onClick = { showEditMeta = true },
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                ) {
                     Icon(
-                        imageVector = Icons.Rounded.Edit,
+                        imageVector = Icons.Outlined.Edit,
                         contentDescription = "Edit pack",
-                        tint = StixColors.TextSecondary,
                         modifier = Modifier.size(20.dp)
                     )
                 }
-                IconButton(onClick = { showDeleteConfirm = true }) {
+                FilledTonalIconButton(
+                    onClick = { showDeleteConfirm = true },
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                ) {
                     Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
+                        imageVector = Icons.Outlined.Delete,
                         contentDescription = "Hapus pack",
-                        tint = StixColors.TextSecondary,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -190,7 +206,7 @@ fun PackDetailScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (isWhitelisted) {
@@ -199,25 +215,20 @@ fun PackDetailScreen(
                             enabled = pack.stickers.size < 30,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp),
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = StixColors.Accent,
-                                contentColor = StixColors.OnAccent
-                            )
+                                .height(54.dp),
+                            shape = CircleShape
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = if (pack.stickers.size < 30) "Tambah stiker" else "Pack penuh (30/30)",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = StixColors.OnAccent
+                                style = MaterialTheme.typography.labelLarge
                             )
                         }
                         Text(
                             text = "Terpasang di WhatsApp — stiker baru otomatis tersinkron ke pack ini",
                             fontSize = 12.sp,
-                            color = StixColors.TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -227,7 +238,7 @@ fun PackDetailScreen(
                                 text = "Minimal 3 stiker untuk ditambahkan ke WhatsApp (${pack.stickers.size}/3)",
                                 style = TextStyle(
                                     fontSize = 12.sp,
-                                    color = StixColors.TextSecondary,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontFeatureSettings = "tnum"
                                 ),
                                 modifier = Modifier.padding(horizontal = 4.dp)
@@ -237,17 +248,13 @@ fun PackDetailScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            OutlinedButton(
+                            FilledTonalButton(
                                 onClick = onAddSticker,
                                 enabled = pack.stickers.size < 30,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(52.dp),
-                                shape = CircleShape,
-                                border = BorderStroke(1.dp, StixColors.Outline),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = StixColors.TextPrimary
-                                )
+                                    .height(54.dp),
+                                shape = CircleShape
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -258,20 +265,10 @@ fun PackDetailScreen(
                                 enabled = pack.stickers.size >= 3,
                                 modifier = Modifier
                                     .weight(1.45f)
-                                    .height(52.dp),
-                                shape = CircleShape,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = StixColors.Accent,
-                                    contentColor = StixColors.OnAccent,
-                                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    disabledContentColor = StixColors.TextMuted
-                                )
+                                    .height(54.dp),
+                                shape = CircleShape
                             ) {
-                                Text(
-                                    "Tambah ke WA",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (pack.stickers.size >= 3) StixColors.OnAccent else StixColors.TextMuted
-                                )
+                                Text("Tambah ke WA", style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
@@ -284,23 +281,22 @@ fun PackDetailScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Expressive Pack Hero Header Card
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(26.dp),
+                shape = RoundedCornerShape(28.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow
             ) {
                 Row(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(18.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(60.dp)
-                            .clip(RoundedCornerShape(18.dp))
+                            .size(62.dp)
+                            .clip(RoundedCornerShape(20.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     ) {
                         Image(
@@ -321,6 +317,7 @@ fun PackDetailScreen(
                             Text(
                                 text = pack.name,
                                 style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
@@ -329,7 +326,7 @@ fun PackDetailScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.CheckCircle,
                                     contentDescription = "Aktif di WA",
-                                    tint = StixColors.Accent,
+                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -337,32 +334,44 @@ fun PackDetailScreen(
                         Text(
                             text = pack.publisher,
                             fontSize = 13.sp,
-                            color = StixColors.TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val modeIcon = when (pack.packMode) {
-                                PackMode.PHOTO -> Icons.Rounded.Image
-                                PackMode.VIDEO -> Icons.Rounded.Videocam
-                                PackMode.AUDIO -> Icons.Rounded.GraphicEq
+                            val (modeBg, modeFg, modeIcon) = when (pack.packMode) {
+                                PackMode.PHOTO -> Triple(
+                                    MaterialTheme.colorScheme.secondaryContainer,
+                                    MaterialTheme.colorScheme.onSecondaryContainer,
+                                    Icons.Rounded.PhotoLibrary
+                                )
+                                PackMode.VIDEO -> Triple(
+                                    MaterialTheme.colorScheme.tertiaryContainer,
+                                    MaterialTheme.colorScheme.onTertiaryContainer,
+                                    Icons.Rounded.SmartDisplay
+                                )
+                                PackMode.AUDIO -> Triple(
+                                    MaterialTheme.colorScheme.primaryContainer,
+                                    MaterialTheme.colorScheme.onPrimaryContainer,
+                                    Icons.Rounded.GraphicEq
+                                )
                             }
                             ExpressiveBadge(
                                 text = pack.packMode.shortLabel,
-                                containerColor = if (pack.packMode == PackMode.VIDEO) StixColors.VideoContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = if (pack.packMode == PackMode.VIDEO) StixColors.VideoAccent else StixColors.TextPrimary,
+                                containerColor = modeBg,
+                                contentColor = modeFg,
                                 icon = modeIcon
                             )
                             ExpressiveBadge(
                                 text = "${pack.stickers.size}/30",
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                contentColor = StixColors.TextSecondary
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             if (pack.soundCount > 0) {
                                 ExpressiveBadge(
                                     text = "${pack.soundCount} suara",
-                                    containerColor = StixColors.AccentContainer,
-                                    contentColor = StixColors.AccentSoft
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                             }
                         }
@@ -380,6 +389,7 @@ fun PackDetailScreen(
                     Text(
                         text = "Belum ada stiker di pack ini. Tekan tombol Stiker di bawah untuk mulai mengedit.",
                         style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
                 }
@@ -401,17 +411,23 @@ fun PackDetailScreen(
                                 .memoryCacheKey("${pack.identifier}_${item.id}")
                                 .build()
                         }
+                        val soundKb = remember(pack.identifier, item.soundFileName) {
+                            item.soundFileName?.let { fn ->
+                                val f = repository.getAssetFile(pack.identifier, fn)
+                                if (f.exists()) "${(f.length() / 1024).coerceAtLeast(1)}K" else null
+                            }
+                        }
                         val isPlaying = playingStickerId == item.id
 
                         Box(
                             modifier = Modifier
                                 .aspectRatio(1f)
-                                .clip(RoundedCornerShape(20.dp))
+                                .clip(RoundedCornerShape(22.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
                                 .border(
-                                    width = if (isPlaying) 2.dp else 1.dp,
-                                    color = if (isPlaying) StixColors.Accent else StixColors.OutlineVariant,
-                                    shape = RoundedCornerShape(20.dp)
+                                    width = if (isPlaying) 2.dp else 0.dp,
+                                    color = if (isPlaying) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    shape = RoundedCornerShape(22.dp)
                                 )
                                 .clickable(enabled = item.hasSound) { togglePlay(item) }
                                 .padding(8.dp)
@@ -426,6 +442,7 @@ fun PackDetailScreen(
                             if (item.hasSound) {
                                 SoundWavePill(
                                     isPlaying = isPlaying,
+                                    sizeLabel = soundKb,
                                     modifier = Modifier.align(Alignment.BottomStart)
                                 )
                             }
@@ -435,14 +452,14 @@ fun PackDetailScreen(
                                     .align(Alignment.TopEnd)
                                     .size(26.dp)
                                     .clip(CircleShape)
-                                    .background(StixColors.Background.copy(alpha = 0.82f))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.88f))
                                     .clickable { pendingDeleteSticker = item },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = "Hapus stiker",
-                                    tint = StixColors.TextSecondary,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
@@ -474,14 +491,14 @@ fun PackDetailScreen(
                     },
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = StixColors.Danger,
-                        contentColor = StixColors.OnDanger
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
                     )
                 ) { Text("Hapus", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteSticker = null }) {
-                    Text("Batal", color = StixColors.TextSecondary)
+                    Text("Batal")
                 }
             }
         )
@@ -490,15 +507,6 @@ fun PackDetailScreen(
     if (showEditMeta) {
         var newName by remember { mutableStateOf(pack.name) }
         var newAuthor by remember { mutableStateOf(pack.publisher) }
-        val fieldColors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = StixColors.Accent,
-            unfocusedBorderColor = StixColors.Outline,
-            focusedTextColor = StixColors.TextPrimary,
-            unfocusedTextColor = StixColors.TextPrimary,
-            focusedLabelColor = StixColors.Accent,
-            unfocusedLabelColor = StixColors.TextSecondary,
-            cursorColor = StixColors.Accent
-        )
         AlertDialog(
             onDismissRequest = { showEditMeta = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -511,16 +519,14 @@ fun PackDetailScreen(
                         onValueChange = { if (it.length <= 40) newName = it },
                         label = { Text("Nama pack") },
                         singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = fieldColors
+                        shape = RoundedCornerShape(18.dp)
                     )
                     OutlinedTextField(
                         value = newAuthor,
                         onValueChange = { if (it.length <= 40) newAuthor = it },
                         label = { Text("Nama author") },
                         singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = fieldColors
+                        shape = RoundedCornerShape(18.dp)
                     )
                 }
             },
@@ -531,16 +537,12 @@ fun PackDetailScreen(
                         onUpdateMeta(newName, newAuthor)
                     },
                     enabled = newName.isNotBlank() && newAuthor.isNotBlank(),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = StixColors.Accent,
-                        contentColor = StixColors.OnAccent
-                    )
+                    shape = CircleShape
                 ) { Text("Simpan", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
                 TextButton(onClick = { showEditMeta = false }) {
-                    Text("Batal", color = StixColors.TextSecondary)
+                    Text("Batal")
                 }
             }
         )
@@ -567,14 +569,14 @@ fun PackDetailScreen(
                     },
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = StixColors.Danger,
-                        contentColor = StixColors.OnDanger
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
                     )
                 ) { Text("Hapus", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text("Batal", color = StixColors.TextSecondary)
+                    Text("Batal")
                 }
             }
         )
