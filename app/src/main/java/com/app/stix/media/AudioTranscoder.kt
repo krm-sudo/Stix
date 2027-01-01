@@ -93,7 +93,7 @@ object AudioTranscoder {
         // 1. Primary: Ogg Opus (.opus) via MediaCodec Opus encoder + pure-Kotlin RFC 7845 Ogg muxer
         val opusName = "$baseId.opus"
         val opusFile = File(packDir, opusName)
-        for (bitrate in listOf(28_000, 20_000, 16_000)) {
+        for (bitrate in listOf(64_000, 48_000, 32_000, 24_000)) {
             val opusRes = encodeToOggOpus(
                 context = context,
                 sourceUri = sourceUri,
@@ -184,7 +184,7 @@ object AudioTranscoder {
 
             val encFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, OPUS_SAMPLE_RATE, 1).apply {
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                setInteger(MediaFormat.KEY_COMPLEXITY, 5)
+                setInteger(MediaFormat.KEY_COMPLEXITY, 8)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16 * 1024)
             }
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS).apply {
@@ -230,14 +230,19 @@ object AudioTranscoder {
                 }
             }
 
-            fun feedOpusFrame(frameBytes: ByteArray) {
+            fun feedOpusFrame(frameBytes: ByteArray, isFinalFrame: Boolean = false) {
+                val processed = if (totalOutSamples == 0L || isFinalFrame) {
+                    applyEdgeFadePcm16(frameBytes, fadeIn = (totalOutSamples == 0L), fadeOut = isFinalFrame)
+                } else {
+                    frameBytes
+                }
                 while (true) {
                     val encInIdx = encoder!!.dequeueInputBuffer(TIMEOUT_US)
                     if (encInIdx >= 0) {
                         val encInBuf = encoder!!.getInputBuffer(encInIdx)!!
                         encInBuf.clear()
-                        val toWrite = minOf(encInBuf.remaining(), frameBytes.size)
-                        encInBuf.put(frameBytes, 0, toWrite)
+                        val toWrite = minOf(encInBuf.remaining(), processed.size)
+                        encInBuf.put(processed, 0, toWrite)
                         val ptsUs = (totalOutSamples * 1_000_000L) / OPUS_SAMPLE_RATE
                         encoder!!.queueInputBuffer(encInIdx, 0, toWrite, ptsUs, 0)
                         totalOutSamples += toWrite / 2
@@ -319,7 +324,7 @@ object AudioTranscoder {
                     if (leftover.isNotEmpty() && totalOutSamples < maxOutSamples) {
                         val padded = ByteArray(OPUS_FRAME_BYTES)
                         System.arraycopy(leftover, 0, padded, 0, minOf(leftover.size, OPUS_FRAME_BYTES))
-                        feedOpusFrame(padded)
+                        feedOpusFrame(padded, isFinalFrame = true)
                     }
                     val encInIdx = encoder.dequeueInputBuffer(TIMEOUT_US)
                     if (encInIdx >= 0) {
@@ -765,6 +770,31 @@ object AudioTranscoder {
     // ──────────────────────────────────────────────────────────────────────────
     // PCM Downmix & Linear Resampler
     // ──────────────────────────────────────────────────────────────────────────
+
+    private fun applyEdgeFadePcm16(pcm: ByteArray, fadeIn: Boolean, fadeOut: Boolean): ByteArray {
+        val sampleCount = pcm.size / 2
+        if (sampleCount <= 8) return pcm
+        val out = pcm.copyOf()
+        val bb = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+        val fadeSamples = minOf(sampleCount, 480) // 10ms smooth ramp at 48 kHz
+        if (fadeIn) {
+            for (i in 0 until fadeSamples) {
+                val gain = i.toFloat() / fadeSamples.toFloat()
+                val v = (bb.getShort(i * 2).toInt() * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                bb.putShort(i * 2, v.toShort())
+            }
+        }
+        if (fadeOut) {
+            val start = sampleCount - fadeSamples
+            for (i in 0 until fadeSamples) {
+                val idx = start + i
+                val gain = (fadeSamples - 1 - i).toFloat() / fadeSamples.toFloat()
+                val v = (bb.getShort(idx * 2).toInt() * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                bb.putShort(idx * 2, v.toShort())
+            }
+        }
+        return out
+    }
 
     private fun downmixToMono(src: ByteBuffer, offset: Int, size: Int, channels: Int): ByteArray {
         val raw = ByteArray(size)

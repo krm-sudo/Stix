@@ -16,13 +16,16 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Smooth single-pass Pure-Kotlin Animated WebP (RIFF VP8X + ANIM + ANMF) encoder.
- * Uses OPTION_CLOSEST exact frame decoding (eliminating keyframe-only stutter) at 8-12 FPS,
- * aligned 1:1 with AudioTranscoder.MAX_SOUND_MS (9.5s), and prioritizes keeping full FPS
- * before frame-skipping to stay under WhatsApp's 500 KB animated sticker limit.
+ * High-quality single-pass Pure-Kotlin Animated WebP (RIFF VP8X + ANIM + ANMF) encoder.
+ * - Uses OPTION_CLOSEST exact frame decoding at 10-15 FPS (zero keyframe stutter).
+ * - Decodes at 640px and bilinear-downscales to 512px for crisp text and edges.
+ * - Binary-searches the highest WebP quality (q=12..84) that fits under 488 KB at full FPS
+ *   so every KB of WhatsApp's 500 KB budget goes into visual sharpness.
+ * - Aligned 1:1 with AudioTranscoder.MAX_SOUND_MS (9.5s).
  */
 object AnimatedWebpEncoder {
-    private const val MAX_ANIM_BYTES = 485 * 1024
+    private const val MAX_ANIM_BYTES = 488 * 1024 // Safe margin under WhatsApp 500 KB hard limit
+    private const val DECODE_SUPERSAMPLE_PX = 640
     const val MAX_VIDEO_MS = 9_500L // Aligned 1:1 with AudioTranscoder.MAX_SOUND_MS (WhatsApp max 10s)
 
     data class EncodeResult(
@@ -59,14 +62,14 @@ object AnimatedWebpEncoder {
             val safeEnd = endMs.coerceIn(safeStart + 300L, minOf(totalDurMs, safeStart + MAX_VIDEO_MS))
             val clipDurMs = (safeEnd - safeStart).coerceAtLeast(400L)
 
-            // Smooth 8-12 FPS target based on clip length (exact frames via OPTION_CLOSEST)
+            // Smooth 10-15 FPS target based on clip length (capped at 88 frames for fast export)
             val targetFps = when {
-                clipDurMs <= 4_000L -> 12
-                clipDurMs <= 7_000L -> 10
-                else -> 8
+                clipDurMs <= 3_500L -> 15
+                clipDurMs <= 6_000L -> 12
+                else -> 10
             }
-            val targetFrames = ((clipDurMs * targetFps) / 1000L).toInt().coerceIn(10, 76)
-            val baseFrameDurationMs = (clipDurMs / targetFrames.coerceAtLeast(1)).toInt().coerceIn(50, 1000)
+            val targetFrames = ((clipDurMs * targetFps) / 1000L).toInt().coerceIn(12, 88)
+            val hasTransparency = !(ratio == CropRatio.SQUARE && shape == CropShape.RECT)
 
             for (i in 0 until targetFrames) {
                 val timeUs = (safeStart + (clipDurMs * i) / targetFrames.coerceAtLeast(1)) * 1000L
@@ -82,11 +85,12 @@ object AnimatedWebpEncoder {
                     repository = repository
                 )
                 raw.recycle()
+                rendered.setHasAlpha(hasTransparency)
                 if (previewFrame == null) {
                     previewFrame = rendered.copy(Bitmap.Config.ARGB_8888, false)
                 }
                 renderedFrames.add(rendered)
-                val p = 0.08f + 0.64f * ((i + 1).toFloat() / targetFrames.toFloat())
+                val p = 0.06f + 0.56f * ((i + 1).toFloat() / targetFrames.toFloat())
                 onProgress(p, "Membaca frame ${i + 1}/$targetFrames")
             }
 
@@ -94,50 +98,58 @@ object AnimatedWebpEncoder {
                 return EncodeResult(false, previewFrame, 0, "Gagal membaca frame video")
             }
 
-            onProgress(0.75f, "Mengompres animasi WebP...")
-            // Keep full FPS (step = 1) as long as possible before falling back to step = 2
-            val attempts = listOf(
-                Pair(1, 56),
-                Pair(1, 40),
-                Pair(1, 28),
-                Pair(1, 20),
-                Pair(1, 14),
-                Pair(1, 10),
-                Pair(2, 24),
-                Pair(2, 14),
-                Pair(3, 12)
-            )
+            onProgress(0.66f, "Mengoptimalkan kualitas WebP...")
 
-            var bestBytes: ByteArray? = null
-            for ((idx, attempt) in attempts.withIndex()) {
-                val (step, quality) = attempt
-                val framePayloads = ArrayList<ByteArray>((renderedFrames.size / step) + 1)
-                var i = 0
-                while (i < renderedFrames.size) {
-                    val webp = StickerRenderer.compressWebpBytes(renderedFrames[i], quality)
-                    val payload = extractFramePayload(webp)
-                    if (payload.isNotEmpty()) {
-                        framePayloads.add(payload)
-                    }
-                    i += step
+            // Try frame retention tiers: 100% frames -> 75% frames -> 50% frames -> 33% frames
+            val retentionPlans = listOf(1.0f, 0.75f, 0.50f, 0.34f)
+            var bestOverall: ByteArray? = null
+
+            for ((planIdx, keepRatio) in retentionPlans.withIndex()) {
+                val selectedFrames = selectUniformFrames(renderedFrames, keepRatio)
+                if (selectedFrames.isEmpty()) continue
+                val frameDurMs = (clipDurMs / selectedFrames.size.coerceAtLeast(1)).toInt().coerceIn(40, 2000)
+
+                // Binary search highest WebP quality in [14..84] that fits under MAX_ANIM_BYTES
+                var lo = 14
+                var hi = 84
+                var bestForPlan: ByteArray? = null
+
+                // Quick ceiling check at hi first (fast path for short clips)
+                val topBytes = encodeFrameSet(selectedFrames, hi, frameDurMs)
+                if (topBytes != null && topBytes.size <= MAX_ANIM_BYTES) {
+                    bestOverall = topBytes
+                    break
                 }
-                if (framePayloads.isEmpty()) continue
-                val effectiveDur = (baseFrameDurationMs * step).coerceIn(50, 2000)
-                val muxed = muxAnimatedWebp(
-                    width = StickerRenderer.STICKER_SIZE,
-                    height = StickerRenderer.STICKER_SIZE,
-                    frameDurationMs = effectiveDur,
-                    framePayloads = framePayloads
-                )
-                bestBytes = muxed
-                onProgress(
-                    0.76f + 0.20f * ((idx + 1).toFloat() / attempts.size),
-                    "Menyesuaikan ukuran (${muxed.size / 1024} KB)..."
-                )
-                if (muxed.size <= MAX_ANIM_BYTES) break
+
+                // Quick floor check at lo: if even q=14 exceeds budget, move to next retention plan
+                val floorBytes = encodeFrameSet(selectedFrames, lo, frameDurMs)
+                if (floorBytes != null && floorBytes.size <= MAX_ANIM_BYTES) {
+                    bestForPlan = floorBytes
+                    var iter = 0
+                    while (lo <= hi && iter < 5) {
+                        val mid = (lo + hi) / 2
+                        val candidate = encodeFrameSet(selectedFrames, mid, frameDurMs)
+                        iter++
+                        val prog = 0.68f + 0.28f * ((planIdx * 5 + iter).toFloat() / 12f).coerceIn(0f, 1f)
+                        if (candidate != null && candidate.size <= MAX_ANIM_BYTES) {
+                            bestForPlan = candidate
+                            onProgress(prog, "Kualitas q=$mid (${candidate.size / 1024} KB)...")
+                            lo = mid + 1
+                        } else {
+                            if (candidate != null) {
+                                onProgress(prog, "Menyesuaikan ukuran (${candidate.size / 1024} KB)...")
+                            }
+                            hi = mid - 1
+                        }
+                    }
+                    bestOverall = bestForPlan
+                    break
+                } else if (floorBytes != null && (bestOverall == null || floorBytes.size < bestOverall.size)) {
+                    bestOverall = floorBytes
+                }
             }
 
-            val finalBytes = bestBytes
+            val finalBytes = bestOverall
                 ?: return EncodeResult(false, previewFrame, 0, "Gagal menyusun animasi WebP")
             if (finalBytes.size > 500 * 1024) {
                 return EncodeResult(
@@ -149,7 +161,7 @@ object AnimatedWebpEncoder {
             }
 
             FileOutputStream(outFile).use { it.write(finalBytes) }
-            onProgress(0.98f, "Animasi siap")
+            onProgress(0.98f, "Animasi siap (${finalBytes.size / 1024} KB)")
             EncodeResult(true, previewFrame, finalBytes.size)
         } catch (e: Exception) {
             EncodeResult(false, previewFrame, 0, e.message ?: "Gagal memproses video")
@@ -167,24 +179,57 @@ object AnimatedWebpEncoder {
         }
     }
 
+    private fun selectUniformFrames(frames: List<Bitmap>, keepRatio: Float): List<Bitmap> {
+        if (keepRatio >= 0.99f || frames.size <= 4) return frames
+        val targetCount = (frames.size * keepRatio).toInt().coerceIn(4, frames.size)
+        val out = ArrayList<Bitmap>(targetCount)
+        for (i in 0 until targetCount) {
+            val srcIdx = ((i.toLong() * frames.size) / targetCount).toInt().coerceIn(0, frames.lastIndex)
+            out.add(frames[srcIdx])
+        }
+        return out
+    }
+
+    private fun encodeFrameSet(frames: List<Bitmap>, quality: Int, frameDurationMs: Int): ByteArray? {
+        val payloads = ArrayList<ByteArray>(frames.size)
+        var anyAlpha = false
+        for (bmp in frames) {
+            val webp = StickerRenderer.compressWebpBytes(bmp, quality)
+            val (payload, hasAlpha) = extractFramePayload(webp)
+            if (payload.isNotEmpty()) {
+                payloads.add(payload)
+                if (hasAlpha) anyAlpha = true
+            }
+        }
+        if (payloads.isEmpty()) return null
+        return muxAnimatedWebp(
+            width = StickerRenderer.STICKER_SIZE,
+            height = StickerRenderer.STICKER_SIZE,
+            frameDurationMs = frameDurationMs,
+            framePayloads = payloads,
+            hasAlpha = anyAlpha
+        )
+    }
+
     fun encodeStaticBitmapAsAnimatedWebp(rendered: Bitmap, outFile: File): EncodeResult {
         return try {
-            var quality = 80
+            var quality = 88
             var bestBytes: ByteArray? = null
             while (quality >= 20) {
                 val single = StickerRenderer.compressWebpBytes(rendered, quality)
-                val payload = extractFramePayload(single)
+                val (payload, hasAlpha) = extractFramePayload(single)
                 if (payload.isNotEmpty()) {
                     val muxed = muxAnimatedWebp(
                         width = StickerRenderer.STICKER_SIZE,
                         height = StickerRenderer.STICKER_SIZE,
                         frameDurationMs = 500,
-                        framePayloads = listOf(payload, payload)
+                        framePayloads = listOf(payload, payload),
+                        hasAlpha = hasAlpha
                     )
                     bestBytes = muxed
                     if (muxed.size <= MAX_ANIM_BYTES) break
                 }
-                quality -= 12
+                quality -= 10
             }
             val finalBytes = bestBytes ?: return EncodeResult(false, null, 0, "Gagal mengemas stiker")
             FileOutputStream(outFile).use { it.write(finalBytes) }
@@ -195,21 +240,21 @@ object AnimatedWebpEncoder {
     }
 
     /**
-     * Decodes exact timestamp frames via OPTION_CLOSEST so video motion stays smooth
-     * instead of snapping to sparse 1-3s keyframes (OPTION_CLOSEST_SYNC).
+     * Decodes exact timestamp frames via OPTION_CLOSEST at 640px supersampling so bilinear
+     * downscaling to 512px keeps text and edges sharp with zero keyframe stutter.
      */
     private fun extractExactFrame(retriever: MediaMetadataRetriever, timeUs: Long): Bitmap? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             retriever.getScaledFrameAtTime(
                 timeUs,
                 MediaMetadataRetriever.OPTION_CLOSEST,
-                StickerRenderer.STICKER_SIZE,
-                StickerRenderer.STICKER_SIZE
+                DECODE_SUPERSAMPLE_PX,
+                DECODE_SUPERSAMPLE_PX
             ) ?: retriever.getScaledFrameAtTime(
                 timeUs,
                 MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                StickerRenderer.STICKER_SIZE,
-                StickerRenderer.STICKER_SIZE
+                DECODE_SUPERSAMPLE_PX,
+                DECODE_SUPERSAMPLE_PX
             )
         } else {
             retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
@@ -217,9 +262,10 @@ object AnimatedWebpEncoder {
         }
     }
 
-    private fun extractFramePayload(singleWebp: ByteArray): ByteArray {
-        if (singleWebp.size < 16) return ByteArray(0)
+    private fun extractFramePayload(singleWebp: ByteArray): Pair<ByteArray, Boolean> {
+        if (singleWebp.size < 16) return ByteArray(0) to false
         val out = ByteArrayOutputStream()
+        var hasAlpha = false
         var pos = 12
         while (pos + 8 <= singleWebp.size) {
             val tag = String(singleWebp, pos, 4, Charsets.US_ASCII)
@@ -228,23 +274,26 @@ object AnimatedWebpEncoder {
             val total = 8 + paddedSize
             if (pos + total > singleWebp.size) break
             if (tag == "ALPH" || tag == "VP8 " || tag == "VP8L") {
+                if (tag == "ALPH" || tag == "VP8L") hasAlpha = true
                 out.write(singleWebp, pos, total)
             }
             pos += total
         }
-        return out.toByteArray()
+        return out.toByteArray() to hasAlpha
     }
 
     private fun muxAnimatedWebp(
         width: Int,
         height: Int,
         frameDurationMs: Int,
-        framePayloads: List<ByteArray>
+        framePayloads: List<ByteArray>,
+        hasAlpha: Boolean
     ): ByteArray {
         val body = ByteArrayOutputStream()
 
         val vp8x = ByteArray(10)
-        vp8x[0] = 0x12
+        // Bit 1 (0x02) = Animation, Bit 4 (0x10) = Alpha
+        vp8x[0] = if (hasAlpha) 0x12.toByte() else 0x02.toByte()
         writeLe24(vp8x, 4, width - 1)
         writeLe24(vp8x, 7, height - 1)
         writeChunk(body, "VP8X", vp8x)

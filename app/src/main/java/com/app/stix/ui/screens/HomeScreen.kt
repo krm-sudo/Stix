@@ -7,8 +7,10 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +21,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -28,33 +32,24 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Collections
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.SmartDisplay
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Collections
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.SmartDisplay
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,9 +58,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,16 +76,19 @@ import com.app.stix.data.StickerRepository
 import com.app.stix.ui.components.ExpressiveBadge
 import com.app.stix.ui.components.ExpressiveMorphChip
 import com.app.stix.ui.components.StixBrandMark
+import com.app.stix.ui.components.StixIcons
+import com.app.stix.ui.components.stixPressable
+import com.app.stix.ui.theme.StixMono
+import com.app.stix.ui.theme.StixSans
 
 private enum class HomeFilter(
     val label: String,
-    val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector
+    val icon: ImageVector
 ) {
-    ALL("Semua", Icons.Rounded.Collections, Icons.Outlined.Collections),
-    PHOTO("Foto", Icons.Rounded.PhotoLibrary, Icons.Outlined.PhotoLibrary),
-    VIDEO("Video", Icons.Rounded.SmartDisplay, Icons.Outlined.SmartDisplay),
-    AUDIO("Audio", Icons.Rounded.GraphicEq, Icons.Outlined.GraphicEq)
+    ALL("Semua", StixIcons.GridAll),
+    STATIC("Statis", StixIcons.PhotoFrame),
+    ANIMATED("Animasi", StixIcons.MotionPlay),
+    AUDIO("Bersuara", StixIcons.SoundWave)
 }
 
 @Composable
@@ -101,15 +101,15 @@ fun HomeScreen(
     onCreatePack: (name: String, author: String, mode: PackMode, isAnimated: Boolean) -> Unit,
     onOpenPack: (StickerPack) -> Unit
 ) {
-    var showCreateDialog by remember { mutableStateOf(false) }
+    var showCreateSheet by remember { mutableStateOf(false) }
     var activeFilter by remember { mutableStateOf(HomeFilter.ALL) }
 
     val filteredPacks = remember(packs, activeFilter) {
         when (activeFilter) {
             HomeFilter.ALL -> packs
-            HomeFilter.PHOTO -> packs.filter { it.packMode == PackMode.PHOTO }
-            HomeFilter.VIDEO -> packs.filter { it.packMode == PackMode.VIDEO }
-            HomeFilter.AUDIO -> packs.filter { it.packMode == PackMode.AUDIO || it.soundCount > 0 }
+            HomeFilter.STATIC -> packs.filter { !it.isAnimatedPack }
+            HomeFilter.ANIMATED -> packs.filter { it.isAnimatedPack }
+            HomeFilter.AUDIO -> packs.filter { it.soundCount > 0 || it.packMode == PackMode.AUDIO }
         }
     }
 
@@ -120,7 +120,7 @@ fun HomeScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(top = 18.dp, bottom = 10.dp)
+                    .padding(top = 16.dp, bottom = 10.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -131,18 +131,40 @@ fun HomeScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(13.dp)
                     ) {
-                        StixBrandMark(size = 38.dp)
-                        Column {
+                        StixBrandMark(size = 40.dp)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Stix",
+                                    style = MaterialTheme.typography.headlineLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "${packs.size} pack",
+                                        style = TextStyle(
+                                            fontFamily = StixMono,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontFeatureSettings = "tnum"
+                                        )
+                                    )
+                                }
+                            }
                             Text(
-                                text = "Stix",
-                                style = MaterialTheme.typography.headlineLarge,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "${packs.size} pack stiker WhatsApp",
-                                style = MaterialTheme.typography.labelMedium,
+                                text = "Studio stiker WhatsApp",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -151,6 +173,8 @@ fun HomeScreen(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         FilledTonalIconButton(
                             onClick = onToggleDynamicColor,
+                            modifier = Modifier.size(44.dp),
+                            shape = RoundedCornerShape(16.dp),
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = if (useDynamicColor) {
                                     MaterialTheme.colorScheme.primaryContainer
@@ -165,8 +189,9 @@ fun HomeScreen(
                             )
                         ) {
                             Icon(
-                                imageVector = if (useDynamicColor) Icons.Rounded.Palette else Icons.Outlined.Palette,
-                                contentDescription = if (useDynamicColor) "Material You Aktif" else "Tema Stix Mint"
+                                imageVector = StixIcons.PaletteSwatch,
+                                contentDescription = if (useDynamicColor) "Material You Aktif" else "Tema Stix Mint",
+                                modifier = Modifier.size(21.dp)
                             )
                         }
                     }
@@ -185,8 +210,8 @@ fun HomeScreen(
                         ExpressiveMorphChip(
                             label = f.label,
                             selected = activeFilter == f,
-                            selectedIcon = f.selectedIcon,
-                            unselectedIcon = f.unselectedIcon,
+                            selectedIcon = f.icon,
+                            unselectedIcon = f.icon,
                             onClick = { activeFilter = f }
                         )
                     }
@@ -195,15 +220,19 @@ fun HomeScreen(
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
-                onClick = { showCreateDialog = true },
-                shape = RoundedCornerShape(20.dp),
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                onClick = { showCreateSheet = true },
+                shape = CircleShape,
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                elevation = FloatingActionButtonDefaults.elevation(
+                    defaultElevation = 4.dp,
+                    pressedElevation = 8.dp
+                ),
                 icon = {
                     Icon(
-                        imageVector = Icons.Rounded.Add,
+                        imageVector = StixIcons.Plus,
                         contentDescription = null,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 },
                 text = {
@@ -226,17 +255,23 @@ fun HomeScreen(
                 Surface(
                     shape = RoundedCornerShape(32.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
+                            RoundedCornerShape(32.dp)
+                        )
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 34.dp),
+                        modifier = Modifier.padding(horizontal = 26.dp, vertical = 36.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(68.dp)
-                                .clip(RoundedCornerShape(22.dp))
+                                .size(70.dp)
+                                .clip(RoundedCornerShape(24.dp))
                                 .background(MaterialTheme.colorScheme.primaryContainer),
                             contentAlignment = Alignment.Center
                         ) {
@@ -250,7 +285,7 @@ fun HomeScreen(
                             textAlign = TextAlign.Center
                         )
                         Text(
-                            text = "Tekan tombol Buat pack untuk bikin stiker Foto, Video, atau Audio Opus native WhatsApp.",
+                            text = "Tekan Buat pack untuk bikin stiker statis atau animasi — bisa langsung tambah audio Opus di ruang edit.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -263,7 +298,7 @@ fun HomeScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 96.dp),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 items(filteredPacks, key = { it.identifier }) { pack ->
@@ -278,11 +313,11 @@ fun HomeScreen(
         }
     }
 
-    if (showCreateDialog) {
-        CreatePackDialog(
-            onDismiss = { showCreateDialog = false },
+    if (showCreateSheet) {
+        CreatePackBottomSheet(
+            onDismiss = { showCreateSheet = false },
             onConfirm = { name, author, mode, isAnimated ->
-                showCreateDialog = false
+                showCreateSheet = false
                 onCreatePack(name, author, mode, isAnimated)
             }
         )
@@ -297,6 +332,7 @@ private fun PixelPackCard(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val interaction = remember { MutableInteractionSource() }
     val trayFile = remember(pack.identifier, pack.imageDataVersion) {
         repository.getAssetFile(pack.identifier, pack.trayImageFile)
     }
@@ -308,30 +344,32 @@ private fun PixelPackCard(
             .build()
     }
 
-    val (modeBg, modeFg, modeIcon) = when (pack.packMode) {
-        PackMode.PHOTO -> Triple(
-            MaterialTheme.colorScheme.secondaryContainer,
-            MaterialTheme.colorScheme.onSecondaryContainer,
-            Icons.Rounded.PhotoLibrary
-        )
-        PackMode.VIDEO -> Triple(
+    val (modeBg, modeFg, modeIcon, modeLabel) = if (pack.isAnimatedPack) {
+        Quad(
             MaterialTheme.colorScheme.tertiaryContainer,
             MaterialTheme.colorScheme.onTertiaryContainer,
-            Icons.Rounded.SmartDisplay
+            StixIcons.MotionPlay,
+            "Animasi"
         )
-        PackMode.AUDIO -> Triple(
-            MaterialTheme.colorScheme.primaryContainer,
-            MaterialTheme.colorScheme.onPrimaryContainer,
-            Icons.Rounded.GraphicEq
+    } else {
+        Quad(
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer,
+            StixIcons.PhotoFrame,
+            "Statis"
         )
     }
+
+    val cardShape = RoundedCornerShape(28.dp)
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(28.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(28.dp),
+            .stixPressable(interaction, pressedScale = 0.975f)
+            .clip(cardShape)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f), cardShape)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+        shape = cardShape,
         color = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Column(
@@ -377,16 +415,16 @@ private fun PixelPackCard(
                         )
                         if (isWhitelisted) {
                             Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
+                                imageVector = StixIcons.CheckCircle,
                                 contentDescription = "Aktif di WhatsApp",
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(17.dp)
                             )
                         }
                     }
                     Text(
                         text = pack.publisher,
-                        fontSize = 13.sp,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -395,16 +433,16 @@ private fun PixelPackCard(
 
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
+                        imageVector = StixIcons.ChevronRight,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -414,7 +452,7 @@ private fun PixelPackCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ExpressiveBadge(
-                    text = pack.packMode.shortLabel,
+                    text = modeLabel,
                     containerColor = modeBg,
                     contentColor = modeFg,
                     icon = modeIcon
@@ -424,13 +462,14 @@ private fun PixelPackCard(
                         text = "${pack.soundCount} suara",
                         containerColor = MaterialTheme.colorScheme.primaryContainer,
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        icon = Icons.Rounded.GraphicEq
+                        icon = StixIcons.SoundWave
                     )
                 }
                 ExpressiveBadge(
                     text = "${pack.stickers.size}/30",
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    isMono = true
                 )
             }
 
@@ -454,7 +493,7 @@ private fun PixelPackCard(
                             modifier = Modifier
                                 .weight(1f)
                                 .aspectRatio(1f)
-                                .clip(RoundedCornerShape(18.dp))
+                                .clip(RoundedCornerShape(20.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                 .padding(6.dp)
                         ) {
@@ -468,16 +507,16 @@ private fun PixelPackCard(
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.BottomEnd)
-                                        .size(18.dp)
+                                        .size(20.dp)
                                         .clip(CircleShape)
                                         .background(MaterialTheme.colorScheme.primary),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.GraphicEq,
+                                        imageVector = StixIcons.SoundWave,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(11.dp)
+                                        modifier = Modifier.size(12.dp)
                                     )
                                 }
                             }
@@ -488,8 +527,8 @@ private fun PixelPackCard(
                             modifier = Modifier
                                 .weight(1f)
                                 .aspectRatio(1f)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f))
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.6f))
                         )
                     }
                 }
@@ -498,146 +537,148 @@ private fun PixelPackCard(
     }
 }
 
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CreatePackDialog(
+private fun CreatePackBottomSheet(
     onDismiss: () -> Unit,
     onConfirm: (name: String, author: String, mode: PackMode, isAnimated: Boolean) -> Unit
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var packName by remember { mutableStateOf("") }
     var authorName by remember { mutableStateOf("") }
-    var selectedMode by remember { mutableStateOf(PackMode.PHOTO) }
-    var audioUsesVideo by remember { mutableStateOf(false) }
+    var isAnimated by remember { mutableStateOf(false) }
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(32.dp),
-        title = {
-            Text(
-                text = "Buat pack stiker",
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        dragHandle = {
+            BottomSheetDefaults.DragHandle(
+                color = MaterialTheme.colorScheme.outlineVariant
             )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Buat pack stiker",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Semua jenis pack bisa diisi stiker biasa maupun stiker bersuara di ruang edit.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = packName,
                     onValueChange = { if (it.length <= 40) packName = it },
-                    label = { Text("Nama pack") },
+                    label = { Text("Nama pack", style = MaterialTheme.typography.bodyMedium) },
                     singleLine = true,
                     shape = RoundedCornerShape(18.dp),
+                    textStyle = MaterialTheme.typography.bodyLarge,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = authorName,
                     onValueChange = { if (it.length <= 40) authorName = it },
-                    label = { Text("Nama author") },
+                    label = { Text("Nama author", style = MaterialTheme.typography.bodyMedium) },
                     singleLine = true,
                     shape = RoundedCornerShape(18.dp),
+                    textStyle = MaterialTheme.typography.bodyLarge,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
 
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = "Jenis pack",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PackModeOptionCard(
-                        title = "Stiker Foto",
-                        subtitle = "Gambar statis tajam, bisa tambah teks & suara opsional",
-                        selectedIcon = Icons.Rounded.PhotoLibrary,
-                        unselectedIcon = Icons.Outlined.PhotoLibrary,
-                        selected = selectedMode == PackMode.PHOTO,
-                        onClick = { selectedMode = PackMode.PHOTO }
-                    )
-                    PackModeOptionCard(
-                        title = "Stiker Video / GIF",
-                        subtitle = "Klip animasi dari video panjang, suara video otomatis ikut",
-                        selectedIcon = Icons.Rounded.SmartDisplay,
-                        unselectedIcon = Icons.Outlined.SmartDisplay,
-                        selected = selectedMode == PackMode.VIDEO,
-                        onClick = { selectedMode = PackMode.VIDEO }
-                    )
-                    PackModeOptionCard(
-                        title = "Stiker Audio",
-                        subtitle = "Format Ogg Opus native WhatsApp (anti ditolak, super ringan)",
-                        selectedIcon = Icons.Rounded.GraphicEq,
-                        unselectedIcon = Icons.Outlined.GraphicEq,
-                        selected = selectedMode == PackMode.AUDIO,
-                        onClick = { selectedMode = PackMode.AUDIO }
-                    )
-                }
-
-                if (selectedMode == PackMode.AUDIO) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ExpressiveMorphChip(
-                            label = "Foto + Audio",
-                            selected = !audioUsesVideo,
-                            onClick = { audioUsesVideo = false },
-                            modifier = Modifier.weight(1f)
-                        )
-                        ExpressiveMorphChip(
-                            label = "Video + Audio",
-                            selected = audioUsesVideo,
-                            onClick = { audioUsesVideo = true },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
+                PackModeOptionCard(
+                    title = "Stiker Statis",
+                    subtitle = "Foto tajam 512×512 • bisa tambah teks & audio Opus opsional",
+                    icon = StixIcons.PhotoFrame,
+                    selected = !isAnimated,
+                    onClick = { isAnimated = false }
+                )
+                PackModeOptionCard(
+                    title = "Stiker Animasi",
+                    subtitle = "Video / GIF bergerak mulus • suara video atau audio custom ikut",
+                    icon = StixIcons.MotionPlay,
+                    selected = isAnimated,
+                    onClick = { isAnimated = true }
+                )
             }
-        },
-        confirmButton = {
+
             val valid = packName.isNotBlank() && authorName.isNotBlank()
-            val isAnim = when (selectedMode) {
-                PackMode.PHOTO -> false
-                PackMode.VIDEO -> true
-                PackMode.AUDIO -> audioUsesVideo
-            }
             Button(
-                onClick = { onConfirm(packName, authorName, selectedMode, isAnim) },
+                onClick = {
+                    val mode = if (isAnimated) PackMode.VIDEO else PackMode.PHOTO
+                    onConfirm(packName.trim(), authorName.trim(), mode, isAnimated)
+                },
                 enabled = valid,
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
-                )
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
             ) {
-                Text("Lanjut edit", fontWeight = FontWeight.SemiBold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Batal")
+                Text(
+                    text = "Lanjut ke ruang edit",
+                    style = MaterialTheme.typography.labelLarge
+                )
             }
         }
-    )
+    }
 }
 
 @Composable
 private fun PackModeOptionCard(
     title: String,
     subtitle: String,
-    selectedIcon: ImageVector,
-    unselectedIcon: ImageVector,
+    icon: ImageVector,
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val interaction = remember { MutableInteractionSource() }
     val corner by animateDpAsState(
-        targetValue = if (selected) 22.dp else 16.dp,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (selected) 24.dp else 18.dp,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
         label = "mode_card_corner"
     )
     val bg by animateColorAsState(
         targetValue = if (selected) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
-            MaterialTheme.colorScheme.surfaceContainer
+            MaterialTheme.colorScheme.surfaceContainerHigh
         },
         label = "mode_card_bg"
     )
@@ -649,46 +690,89 @@ private fun PackModeOptionCard(
         },
         label = "mode_card_fg"
     )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+        } else {
+            Color.Transparent
+        },
+        label = "mode_card_border"
+    )
+    val shape = RoundedCornerShape(corner)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(corner))
+            .stixPressable(interaction, pressedScale = 0.97f)
+            .clip(shape)
             .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .border(1.5.dp, borderColor, shape)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .size(44.dp)
+                .clip(RoundedCornerShape(15.dp))
                 .background(
                     if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest
                 ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = if (selected) selectedIcon else unselectedIcon,
+                imageVector = icon,
                 contentDescription = null,
                 tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(22.dp)
             )
         }
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
             Text(
                 text = title,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = fg
+                style = TextStyle(
+                    fontFamily = StixSans,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fg
+                )
             )
             Text(
                 text = subtitle,
-                fontSize = 11.sp,
-                lineHeight = 14.sp,
-                color = fg.copy(alpha = 0.78f)
+                style = TextStyle(
+                    fontFamily = StixSans,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = fg.copy(alpha = 0.78f)
+                )
             )
+        }
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clip(CircleShape)
+                .background(
+                    if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+                )
+                .border(
+                    width = 1.5.dp,
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                    shape = CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = StixIcons.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
         }
     }
 }

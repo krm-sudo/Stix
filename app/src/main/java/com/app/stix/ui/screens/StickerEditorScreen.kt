@@ -13,7 +13,12 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -43,25 +48,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AudioFile
-import androidx.compose.material.icons.outlined.Crop
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.SmartDisplay
-import androidx.compose.material.icons.outlined.TextFields
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Crop
-import androidx.compose.material.icons.rounded.FontDownload
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.SmartDisplay
-import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -123,6 +109,8 @@ import com.app.stix.media.AudioTranscoder
 import com.app.stix.media.StickerRenderer
 import com.app.stix.ui.components.ExpressiveMorphChip
 import com.app.stix.ui.components.SaveProgressCard
+import com.app.stix.ui.components.StixIcons
+import com.app.stix.ui.theme.StixMono
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -134,13 +122,12 @@ import kotlin.math.hypot
 
 private enum class EditorTab(
     val label: String,
-    val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector
+    val icon: ImageVector
 ) {
-    MEDIA("Media", Icons.Rounded.PhotoLibrary, Icons.Outlined.PhotoLibrary),
-    CROP("Crop", Icons.Rounded.Crop, Icons.Outlined.Crop),
-    TEXT("Teks", Icons.Rounded.TextFields, Icons.Outlined.TextFields),
-    AUDIO("Audio", Icons.Rounded.GraphicEq, Icons.Outlined.GraphicEq)
+    MEDIA("Media", StixIcons.PhotoFrame),
+    CROP("Crop", StixIcons.CropFrame),
+    TEXT("Teks", StixIcons.TypeText),
+    AUDIO("Audio", StixIcons.SoundWave)
 }
 
 // WhatsApp official hard limit for both animated stickers & sticker sounds is 10.0s (safe window 9.8s)
@@ -595,12 +582,14 @@ fun StickerEditorScreen(
                     FilledTonalIconButton(
                         onClick = onClose,
                         enabled = !isSaving,
+                        modifier = Modifier.size(42.dp),
+                        shape = RoundedCornerShape(15.dp),
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             contentColor = MaterialTheme.colorScheme.onSurface
                         )
                     ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Tutup")
+                        Icon(StixIcons.Close, contentDescription = "Tutup", modifier = Modifier.size(19.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -609,8 +598,8 @@ fun StickerEditorScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "${pack.name} • ${pack.packMode.shortLabel}",
-                            fontSize = 12.sp,
+                            text = "${pack.name} • ${if (pack.isAnimatedPack) "Animasi" else "Statis"}",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1
                         )
@@ -634,12 +623,17 @@ fun StickerEditorScreen(
                             .fillMaxWidth()
                             .navigationBarsPadding()
                     ) {
-                        Box(
+                        AnimatedContent(
+                            targetState = activeTab,
+                            transitionSpec = {
+                                fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+                            },
+                            label = "editor_tool_panel",
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 18.dp, vertical = 14.dp)
-                        ) {
-                            when (activeTab) {
+                        ) { currentTab ->
+                            when (currentTab) {
                                 EditorTab.MEDIA -> MediaToolPanel(
                                     isAnimatedPack = pack.isAnimatedPack,
                                     hasVideo = videoUri != null,
@@ -809,7 +803,7 @@ fun StickerEditorScreen(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
-                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            imageVector = tab.icon,
                                             contentDescription = tab.label,
                                             tint = iconTint,
                                             modifier = Modifier.size(20.dp)
@@ -940,7 +934,7 @@ fun StickerEditorScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = if (pack.isAnimatedPack) Icons.Rounded.SmartDisplay else Icons.Rounded.PhotoLibrary,
+                                    imageVector = if (pack.isAnimatedPack) StixIcons.MotionPlay else StixIcons.PhotoFrame,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.size(28.dp)
@@ -1149,7 +1143,7 @@ private fun MediaToolPanel(
                     contentColor = MaterialTheme.colorScheme.onSurface
                 )
             ) {
-                Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(StixIcons.PhotoFrame, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Pilih foto", fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
@@ -1172,7 +1166,7 @@ private fun MediaToolPanel(
                     }
                 )
             ) {
-                Icon(Icons.Outlined.SmartDisplay, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(StixIcons.MotionPlay, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Pilih video", fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
@@ -1190,7 +1184,7 @@ private fun MediaToolPanel(
                 Text("Potong klip WA (maks 10 dtk)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
                     durStr,
-                    style = TextStyle(fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontFeatureSettings = "tnum")
+                    style = TextStyle(fontFamily = StixMono, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary, fontFeatureSettings = "tnum")
                 )
             }
             RangeSlider(
@@ -1298,7 +1292,7 @@ private fun TextToolPanel(
                     contentColor = MaterialTheme.colorScheme.onSurface
                 )
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(StixIcons.Plus, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Teks", fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
@@ -1309,7 +1303,7 @@ private fun TextToolPanel(
                     .height(44.dp),
                 shape = CircleShape
             ) {
-                Icon(Icons.Rounded.FontDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(StixIcons.FontImport, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Impor font", fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
@@ -1322,7 +1316,7 @@ private fun TextToolPanel(
                         contentColor = MaterialTheme.colorScheme.onErrorContainer
                     )
                 ) {
-                    Icon(Icons.Outlined.Delete, contentDescription = "Hapus teks", modifier = Modifier.size(18.dp))
+                    Icon(StixIcons.Trash, contentDescription = "Hapus teks", modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -1411,7 +1405,7 @@ private fun AudioToolPanel(
                     contentColor = MaterialTheme.colorScheme.onSurface
                 )
             ) {
-                Icon(Icons.Outlined.AudioFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(StixIcons.MusicFile, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("File", fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
@@ -1436,7 +1430,7 @@ private fun AudioToolPanel(
                 )
             ) {
                 Icon(
-                    if (isRecording) Icons.Rounded.Stop else Icons.Outlined.Mic,
+                    if (isRecording) StixIcons.Stop else StixIcons.Mic,
                     contentDescription = null,
                     modifier = Modifier.size(16.dp)
                 )
@@ -1480,7 +1474,7 @@ private fun AudioToolPanel(
                         )
                     ) {
                         Icon(
-                            if (isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                            if (isPlaying) StixIcons.Stop else StixIcons.Play,
                             contentDescription = "Putar audio",
                             modifier = Modifier.size(20.dp)
                         )
@@ -1495,13 +1489,13 @@ private fun AudioToolPanel(
                         val spanTxt = String.format(Locale.US, "%.1fs – %.1fs (%.1fs • Opus WA)", safeVal.start, safeVal.endInclusive, span)
                         Text(
                             spanTxt,
-                            style = TextStyle(fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFeatureSettings = "tnum")
+                            style = TextStyle(fontFamily = StixMono, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFeatureSettings = "tnum")
                         )
                     }
                 }
                 IconButton(onClick = onClearAudio) {
                     Icon(
-                        Icons.Outlined.Delete,
+                        StixIcons.Trash,
                         contentDescription = "Hapus audio",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)

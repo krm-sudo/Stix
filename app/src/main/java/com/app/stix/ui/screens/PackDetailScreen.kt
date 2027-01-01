@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,29 +27,24 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -61,20 +58,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
-import com.app.stix.data.PackMode
 import com.app.stix.data.StickerItem
 import com.app.stix.data.StickerPack
 import com.app.stix.data.StickerRepository
 import com.app.stix.ui.components.ExpressiveBadge
 import com.app.stix.ui.components.SoundWavePill
+import com.app.stix.ui.components.StixIcons
+import com.app.stix.ui.components.stixPressable
+import com.app.stix.ui.theme.StixSans
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PackDetailScreen(
     pack: StickerPack,
@@ -147,20 +146,23 @@ fun PackDetailScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 FilledTonalIconButton(
                     onClick = onBack,
+                    modifier = Modifier.size(42.dp),
+                    shape = RoundedCornerShape(15.dp),
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         contentColor = MaterialTheme.colorScheme.onSurface
                     )
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Kembali"
+                        imageVector = StixIcons.Back,
+                        contentDescription = "Kembali",
+                        modifier = Modifier.size(20.dp)
                     )
                 }
                 Text(
@@ -171,28 +173,32 @@ fun PackDetailScreen(
                 )
                 FilledTonalIconButton(
                     onClick = { showEditMeta = true },
+                    modifier = Modifier.size(42.dp),
+                    shape = RoundedCornerShape(15.dp),
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Edit,
+                        imageVector = StixIcons.EditPen,
                         contentDescription = "Edit pack",
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
                 FilledTonalIconButton(
                     onClick = { showDeleteConfirm = true },
+                    modifier = Modifier.size(42.dp),
+                    shape = RoundedCornerShape(15.dp),
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
                         contentColor = MaterialTheme.colorScheme.onErrorContainer
                     )
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Delete,
+                        imageVector = StixIcons.Trash,
                         contentDescription = "Hapus pack",
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
@@ -218,7 +224,7 @@ fun PackDetailScreen(
                                 .height(54.dp),
                             shape = CircleShape
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Icon(StixIcons.Plus, contentDescription = null, modifier = Modifier.size(19.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = if (pack.stickers.size < 30) "Tambah stiker" else "Pack penuh (30/30)",
@@ -227,7 +233,7 @@ fun PackDetailScreen(
                         }
                         Text(
                             text = "Terpasang di WhatsApp — stiker baru otomatis tersinkron ke pack ini",
-                            fontSize = 12.sp,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth()
@@ -237,6 +243,7 @@ fun PackDetailScreen(
                             Text(
                                 text = "Minimal 3 stiker untuk ditambahkan ke WhatsApp (${pack.stickers.size}/3)",
                                 style = TextStyle(
+                                    fontFamily = StixSans,
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontFeatureSettings = "tnum"
@@ -256,7 +263,7 @@ fun PackDetailScreen(
                                     .height(54.dp),
                                 shape = CircleShape
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(StixIcons.Plus, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Stiker", style = MaterialTheme.typography.labelLarge)
                             }
@@ -281,11 +288,13 @@ fun PackDetailScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            val heroShape = RoundedCornerShape(28.dp)
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(28.dp),
+                    .padding(horizontal = 20.dp, vertical = 6.dp)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f), heroShape),
+                shape = heroShape,
                 color = MaterialTheme.colorScheme.surfaceContainerLow
             ) {
                 Row(
@@ -324,7 +333,7 @@ fun PackDetailScreen(
                             )
                             if (isWhitelisted) {
                                 Icon(
-                                    imageVector = Icons.Rounded.CheckCircle,
+                                    imageVector = StixIcons.CheckCircle,
                                     contentDescription = "Aktif di WA",
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp)
@@ -333,31 +342,27 @@ fun PackDetailScreen(
                         }
                         Text(
                             text = pack.publisher,
-                            fontSize = 13.sp,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val (modeBg, modeFg, modeIcon) = when (pack.packMode) {
-                                PackMode.PHOTO -> Triple(
-                                    MaterialTheme.colorScheme.secondaryContainer,
-                                    MaterialTheme.colorScheme.onSecondaryContainer,
-                                    Icons.Rounded.PhotoLibrary
-                                )
-                                PackMode.VIDEO -> Triple(
-                                    MaterialTheme.colorScheme.tertiaryContainer,
-                                    MaterialTheme.colorScheme.onTertiaryContainer,
-                                    Icons.Rounded.SmartDisplay
-                                )
-                                PackMode.AUDIO -> Triple(
-                                    MaterialTheme.colorScheme.primaryContainer,
-                                    MaterialTheme.colorScheme.onPrimaryContainer,
-                                    Icons.Rounded.GraphicEq
-                                )
+                            val modeBg = if (pack.isAnimatedPack) {
+                                MaterialTheme.colorScheme.tertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.secondaryContainer
                             }
+                            val modeFg = if (pack.isAnimatedPack) {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            }
+                            val modeIcon = if (pack.isAnimatedPack) StixIcons.MotionPlay else StixIcons.PhotoFrame
+                            val modeLabel = if (pack.isAnimatedPack) "Animasi" else "Statis"
+
                             ExpressiveBadge(
-                                text = pack.packMode.shortLabel,
+                                text = modeLabel,
                                 containerColor = modeBg,
                                 contentColor = modeFg,
                                 icon = modeIcon
@@ -365,13 +370,15 @@ fun PackDetailScreen(
                             ExpressiveBadge(
                                 text = "${pack.stickers.size}/30",
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                isMono = true
                             )
                             if (pack.soundCount > 0) {
                                 ExpressiveBadge(
                                     text = "${pack.soundCount} suara",
                                     containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    icon = StixIcons.SoundWave
                                 )
                             }
                         }
@@ -402,6 +409,7 @@ fun PackDetailScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(pack.stickers, key = { it.id }) { item ->
+                        val interaction = remember { MutableInteractionSource() }
                         val imgFile = remember(pack.identifier, item.imageFileName) {
                             repository.getAssetFile(pack.identifier, item.imageFileName)
                         }
@@ -422,18 +430,28 @@ fun PackDetailScreen(
                             }
                         }
                         val isPlaying = playingStickerId == item.id
+                        val tileShape = RoundedCornerShape(22.dp)
 
                         Box(
                             modifier = Modifier
                                 .aspectRatio(1f)
-                                .clip(RoundedCornerShape(22.dp))
+                                .stixPressable(interaction, pressedScale = 0.95f)
+                                .clip(tileShape)
                                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
                                 .border(
-                                    width = if (isPlaying) 2.dp else 0.dp,
-                                    color = if (isPlaying) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                    shape = RoundedCornerShape(22.dp)
+                                    width = if (isPlaying) 2.dp else 1.dp,
+                                    color = if (isPlaying) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)
+                                    },
+                                    shape = tileShape
                                 )
-                                .clickable(enabled = item.hasSound) { togglePlay(item) }
+                                .clickable(
+                                    interactionSource = interaction,
+                                    indication = null,
+                                    enabled = item.hasSound
+                                ) { togglePlay(item) }
                                 .padding(8.dp)
                         ) {
                             Image(
@@ -456,15 +474,15 @@ fun PackDetailScreen(
                                     .align(Alignment.TopEnd)
                                     .size(26.dp)
                                     .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.88f))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f))
                                     .clickable { pendingDeleteSticker = item },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Close,
+                                    imageVector = StixIcons.Close,
                                     contentDescription = "Hapus stiker",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(13.dp)
                                 )
                             }
                         }
@@ -498,58 +516,85 @@ fun PackDetailScreen(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
                     )
-                ) { Text("Hapus", fontWeight = FontWeight.SemiBold) }
+                ) { Text("Hapus", style = MaterialTheme.typography.labelLarge) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteSticker = null }) {
-                    Text("Batal")
+                    Text("Batal", style = MaterialTheme.typography.labelLarge)
                 }
             }
         )
     }
 
     if (showEditMeta) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         var newName by remember { mutableStateOf(pack.name) }
         var newAuthor by remember { mutableStateOf(pack.publisher) }
-        AlertDialog(
+
+        ModalBottomSheet(
             onDismissRequest = { showEditMeta = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RoundedCornerShape(28.dp),
-            title = { Text("Edit info pack", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = newName,
-                        onValueChange = { if (it.length <= 40) newName = it },
-                        label = { Text("Nama pack") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(18.dp)
-                    )
-                    OutlinedTextField(
-                        value = newAuthor,
-                        onValueChange = { if (it.length <= 40) newAuthor = it },
-                        label = { Text("Nama author") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(18.dp)
-                    )
-                }
-            },
-            confirmButton = {
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+            dragHandle = {
+                BottomSheetDefaults.DragHandle(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = "Edit info pack",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { if (it.length <= 40) newName = it },
+                    label = { Text("Nama pack", style = MaterialTheme.typography.bodyMedium) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(18.dp),
+                    textStyle = MaterialTheme.typography.bodyLarge,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = newAuthor,
+                    onValueChange = { if (it.length <= 40) newAuthor = it },
+                    label = { Text("Nama author", style = MaterialTheme.typography.bodyMedium) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(18.dp),
+                    textStyle = MaterialTheme.typography.bodyLarge,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Button(
                     onClick = {
                         showEditMeta = false
-                        onUpdateMeta(newName, newAuthor)
+                        onUpdateMeta(newName.trim(), newAuthor.trim())
                     },
                     enabled = newName.isNotBlank() && newAuthor.isNotBlank(),
-                    shape = CircleShape
-                ) { Text("Simpan", fontWeight = FontWeight.SemiBold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showEditMeta = false }) {
-                    Text("Batal")
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                ) {
+                    Text("Simpan perubahan", style = MaterialTheme.typography.labelLarge)
                 }
             }
-        )
+        }
     }
 
     if (showDeleteConfirm) {
@@ -576,11 +621,11 @@ fun PackDetailScreen(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
                     )
-                ) { Text("Hapus", fontWeight = FontWeight.SemiBold) }
+                ) { Text("Hapus", style = MaterialTheme.typography.labelLarge) }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text("Batal")
+                    Text("Batal", style = MaterialTheme.typography.labelLarge)
                 }
             }
         )

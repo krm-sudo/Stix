@@ -3,8 +3,8 @@ package com.app.stix.data
 import androidx.compose.runtime.Immutable
 
 enum class PackMode(val label: String, val shortLabel: String) {
-    PHOTO("Stiker Foto", "Foto"),
-    VIDEO("Stiker Video / GIF", "Video"),
+    PHOTO("Stiker Statis", "Statis"),
+    VIDEO("Stiker Animasi", "Animasi"),
     AUDIO("Stiker Audio", "Audio");
 
     companion object {
