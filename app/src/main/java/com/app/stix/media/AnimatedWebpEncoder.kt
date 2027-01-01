@@ -16,13 +16,14 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Fast single-pass Pure-Kotlin Animated WebP (RIFF VP8X + ANIM + ANMF) encoder.
- * Trims any window up to 9.8s from any video (even 60s+), extracts frames ONCE at 512px,
- * and adapts quality/frame-skip strictly in memory to stay under WhatsApp's 500 KB animated limit.
+ * Smooth single-pass Pure-Kotlin Animated WebP (RIFF VP8X + ANIM + ANMF) encoder.
+ * Uses OPTION_CLOSEST exact frame decoding (eliminating keyframe-only stutter) at 8-12 FPS,
+ * aligned 1:1 with AudioTranscoder.MAX_SOUND_MS (9.5s), and prioritizes keeping full FPS
+ * before frame-skipping to stay under WhatsApp's 500 KB animated sticker limit.
  */
 object AnimatedWebpEncoder {
     private const val MAX_ANIM_BYTES = 485 * 1024
-    const val MAX_VIDEO_MS = 9_800L // WhatsApp official animated sticker max duration is 10s
+    const val MAX_VIDEO_MS = 9_500L // Aligned 1:1 with AudioTranscoder.MAX_SOUND_MS (WhatsApp max 10s)
 
     data class EncodeResult(
         val success: Boolean,
@@ -58,15 +59,18 @@ object AnimatedWebpEncoder {
             val safeEnd = endMs.coerceIn(safeStart + 300L, minOf(totalDurMs, safeStart + MAX_VIDEO_MS))
             val clipDurMs = (safeEnd - safeStart).coerceAtLeast(400L)
 
-            val targetFrames = when {
-                clipDurMs <= 3_500L -> (clipDurMs / 120L).toInt().coerceIn(8, 28)
-                else -> (clipDurMs / 220L).toInt().coerceIn(16, 36)
+            // Smooth 8-12 FPS target based on clip length (exact frames via OPTION_CLOSEST)
+            val targetFps = when {
+                clipDurMs <= 4_000L -> 12
+                clipDurMs <= 7_000L -> 10
+                else -> 8
             }
-            val baseFrameDurationMs = (clipDurMs / targetFrames.coerceAtLeast(2)).toInt().coerceIn(60, 1000)
+            val targetFrames = ((clipDurMs * targetFps) / 1000L).toInt().coerceIn(10, 76)
+            val baseFrameDurationMs = (clipDurMs / targetFrames.coerceAtLeast(1)).toInt().coerceIn(50, 1000)
 
             for (i in 0 until targetFrames) {
                 val timeUs = (safeStart + (clipDurMs * i) / targetFrames.coerceAtLeast(1)) * 1000L
-                val raw = extractFastFrame(retriever, timeUs) ?: continue
+                val raw = extractExactFrame(retriever, timeUs) ?: continue
                 val rendered = StickerRenderer.renderFrame(
                     context = context,
                     source = raw,
@@ -82,7 +86,7 @@ object AnimatedWebpEncoder {
                     previewFrame = rendered.copy(Bitmap.Config.ARGB_8888, false)
                 }
                 renderedFrames.add(rendered)
-                val p = 0.08f + 0.62f * ((i + 1).toFloat() / targetFrames.toFloat())
+                val p = 0.08f + 0.64f * ((i + 1).toFloat() / targetFrames.toFloat())
                 onProgress(p, "Membaca frame ${i + 1}/$targetFrames")
             }
 
@@ -91,14 +95,17 @@ object AnimatedWebpEncoder {
             }
 
             onProgress(0.75f, "Mengompres animasi WebP...")
+            // Keep full FPS (step = 1) as long as possible before falling back to step = 2
             val attempts = listOf(
-                Pair(1, 72),
-                Pair(1, 52),
-                Pair(1, 36),
-                Pair(2, 42),
-                Pair(2, 26),
-                Pair(3, 22),
-                Pair(4, 18)
+                Pair(1, 56),
+                Pair(1, 40),
+                Pair(1, 28),
+                Pair(1, 20),
+                Pair(1, 14),
+                Pair(1, 10),
+                Pair(2, 24),
+                Pair(2, 14),
+                Pair(3, 12)
             )
 
             var bestBytes: ByteArray? = null
@@ -115,7 +122,7 @@ object AnimatedWebpEncoder {
                     i += step
                 }
                 if (framePayloads.isEmpty()) continue
-                val effectiveDur = (baseFrameDurationMs * step).coerceIn(60, 2000)
+                val effectiveDur = (baseFrameDurationMs * step).coerceIn(50, 2000)
                 val muxed = muxAnimatedWebp(
                     width = StickerRenderer.STICKER_SIZE,
                     height = StickerRenderer.STICKER_SIZE,
@@ -123,7 +130,10 @@ object AnimatedWebpEncoder {
                     framePayloads = framePayloads
                 )
                 bestBytes = muxed
-                onProgress(0.76f + 0.20f * ((idx + 1).toFloat() / attempts.size), "Menyesuaikan ukuran (${muxed.size / 1024} KB)...")
+                onProgress(
+                    0.76f + 0.20f * ((idx + 1).toFloat() / attempts.size),
+                    "Menyesuaikan ukuran (${muxed.size / 1024} KB)..."
+                )
                 if (muxed.size <= MAX_ANIM_BYTES) break
             }
 
@@ -184,22 +194,26 @@ object AnimatedWebpEncoder {
         }
     }
 
-    private fun extractFastFrame(retriever: MediaMetadataRetriever, timeUs: Long): Bitmap? {
+    /**
+     * Decodes exact timestamp frames via OPTION_CLOSEST so video motion stays smooth
+     * instead of snapping to sparse 1-3s keyframes (OPTION_CLOSEST_SYNC).
+     */
+    private fun extractExactFrame(retriever: MediaMetadataRetriever, timeUs: Long): Bitmap? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             retriever.getScaledFrameAtTime(
-                timeUs,
-                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                StickerRenderer.STICKER_SIZE,
-                StickerRenderer.STICKER_SIZE
-            ) ?: retriever.getScaledFrameAtTime(
                 timeUs,
                 MediaMetadataRetriever.OPTION_CLOSEST,
                 StickerRenderer.STICKER_SIZE,
                 StickerRenderer.STICKER_SIZE
+            ) ?: retriever.getScaledFrameAtTime(
+                timeUs,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                StickerRenderer.STICKER_SIZE,
+                StickerRenderer.STICKER_SIZE
             )
         } else {
-            retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+            retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                ?: retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
         }
     }
 
